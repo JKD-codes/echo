@@ -42,17 +42,17 @@ export function SummaryCard({
     >
       <div className="flex items-start justify-between">
         <div>
-          <p className="text-sm text-muted-foreground">Spent in {monthName}</p>
+          <p className="text-sm text-[#bce3c6]">Spent in {monthName}</p>
           {loading ? (
-            <div className="skeleton mt-3 h-9 w-40" />
+            <div className="skeleton mt-3 h-9 w-40 bg-white/15" />
           ) : (
-            <p className="mt-2 text-4xl font-semibold tracking-tight tabular-nums">
+            <p className="mt-2 text-4xl font-semibold tracking-tight text-white tabular-nums">
               <AnimatedNumber value={spendTotal} duration={1} />
             </p>
           )}
         </div>
         <motion.div
-          className="grid size-10 place-items-center rounded-xl bg-emerald/15 text-emerald ring-1 ring-emerald/20"
+          className="grid size-10 place-items-center rounded-xl bg-white/12 text-[#bce3c6] ring-1 ring-white/20"
           initial={{ rotate: -20, scale: 0.6, opacity: 0 }}
           animate={{ rotate: 0, scale: 1, opacity: 1 }}
           transition={{ type: "spring", stiffness: 260, damping: 16, delay: 0.15 }}
@@ -63,29 +63,29 @@ export function SummaryCard({
       <div className="mt-6 grid grid-cols-2 gap-3">
         <Stat
           label="Spent"
-          icon={<ArrowUpRight size={11} className="text-orange" />}
+          icon={<ArrowUpRight size={11} className="text-[#fbe89c]" />}
           value={money(spendTotal, "INR")}
         />
         <Stat
           label="Earned"
-          icon={<ArrowDownLeft size={11} className="text-emerald" />}
+          icon={<ArrowDownLeft size={11} className="text-[#bce3c6]" />}
           value={`+${money(incomeTotal, "INR")}`}
-          className="text-emerald"
+          className="text-[#bce3c6]"
         />
       </div>
       <div className="mt-6 flex items-end justify-between gap-4">
         <div className="flex-1">
-          <p className="text-xs text-muted-foreground">Remembered this month</p>
-          <div className="mt-2 h-2 max-w-44 overflow-hidden rounded-full bg-surface-3">
+          <p className="text-xs text-[#bce3c6]/80">Remembered this month</p>
+          <div className="mt-2 h-2 max-w-44 overflow-hidden rounded-full bg-white/15">
             <motion.div
-              className="h-full rounded-full bg-gradient-to-r from-emerald/70 to-emerald shadow-[0_0_12px_var(--emerald)]"
+              className="h-full rounded-full bg-gradient-to-r from-[#8bd3a8] to-[#d8f3dc]"
               initial={{ width: 0 }}
               animate={{ width: `${ratio}%` }}
               transition={{ duration: 1, ease: EASE_OUT, delay: 0.2 }}
             />
           </div>
         </div>
-        <p className="text-sm font-medium text-emerald tabular-nums">
+        <p className="text-sm font-medium text-[#bce3c6] tabular-nums">
           {thisMonth.length} {thisMonth.length === 1 ? "memory" : "memories"}
         </p>
       </div>
@@ -97,7 +97,7 @@ function Stat({
   label,
   icon,
   value,
-  className = "",
+  className = "text-white",
 }: {
   label: string;
   icon: React.ReactNode;
@@ -105,8 +105,8 @@ function Stat({
   className?: string;
 }) {
   return (
-    <div className="rounded-xl border border-border bg-surface-2/70 px-3 py-2.5">
-      <div className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+    <div className="rounded-2xl border border-white/12 bg-white/10 px-3.5 py-2.5 backdrop-blur-sm">
+      <div className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wide text-[#bce3c6]/85">
         {icon}
         {label}
       </div>

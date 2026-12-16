@@ -16,9 +16,9 @@ if not os.getenv("ECHO_SKIP_DOTENV"):
     load_dotenv(ROOT / ".env")
 
 
-def is_production() -> bool:
-    return os.getenv("APP_ENV") == "production"
-
-
 def groq_api_key() -> str | None:
     return os.getenv("GROQ_API_KEY") or None
+
+
+def sarvam_api_key() -> str | None:
+    return os.getenv("SARVAM_API_KEY") or None

@@ -59,7 +59,7 @@ export interface Category {
   sortOrder: number;
 }
 
-/** A category row exactly as the `/api/categories` endpoints return it. */
+/** A category row as stored in localStorage (see lib/local-store.ts). */
 export interface DbCategory {
   id: string;
   user_id: string | null;

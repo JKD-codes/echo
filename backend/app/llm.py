@@ -406,10 +406,11 @@ def generate_smart_insights(
     )
     compact = [
         {
-            "merchant": t.get("merchant_raw"),
-            "amount": t.get("amount_minor"),
-            "category": t.get("category_id"),
-            "date": t.get("transacted_at"),
+            "merchant": t.get("merchantRaw"),
+            "amount": t.get("amountMinor"),
+            "direction": t.get("direction"),
+            "category": t.get("categoryName"),
+            "date": t.get("transactedAt"),
         }
         for t in transactions
     ]

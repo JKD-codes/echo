@@ -21,6 +21,10 @@ import { moneyShort, shortMonth } from "@/lib/fmt";
 import { useApp } from "@/context/AppContext";
 import { EASE_OUT } from "@/lib/motion";
 import { useTransactions } from "@/lib/use-transactions";
+import { loadInsights, saveInsights } from "@/lib/local-store";
+
+/** Shortest gap between two insight generations (the API rate-limits them). */
+const REGENERATE_AFTER_MS = 2 * 60 * 1000;
 
 export function InsightsScreen() {
   const { setVoiceOpen } = useApp();
@@ -31,18 +35,44 @@ export function InsightsScreen() {
   const loading = tx.loading;
   const configured = tx.configured;
 
+  // Show the last insights at once; regenerate them from the local
+  // transactions when those have changed since (and not too often).
   useEffect(() => {
-    async function fetchInsights() {
+    if (loading) return;
+    const cached = loadInsights<WrappedInsight>();
+    if (cached) setInsights(cached.insights);
+    if (expenses.length === 0) return;
+    const fresh =
+      cached &&
+      (cached.basedOn === expenses.length ||
+        Date.now() - Date.parse(cached.generatedAt) < REGENERATE_AFTER_MS);
+    if (fresh) return;
+
+    let cancelled = false;
+    void (async () => {
       try {
-        const res = await fetch("/api/insights");
-        const data = await res.json();
-        if (data.insights) setInsights(data.insights);
+        const res = await fetch("/api/insights/generate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ transactions: expenses }),
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as { insights?: WrappedInsight[] };
+        if (!data.insights || cancelled) return;
+        saveInsights({
+          generatedAt: new Date().toISOString(),
+          basedOn: expenses.length,
+          insights: data.insights,
+        });
+        setInsights(data.insights);
       } catch {
-        // Silently fail for insights
+        // Insights are optional; keep whatever is cached.
       }
-    }
-    fetchInsights();
-  }, []);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [loading, expenses]);
 
   const empty = !loading && expenses.length === 0;
   const { categoryData, monthlyData } = useMemo(

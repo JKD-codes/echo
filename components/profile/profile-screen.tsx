@@ -5,7 +5,6 @@ import { useRouter } from "next/navigation";
 import { motion } from "motion/react";
 import {
   Bell,
-  Check,
   ChevronRight,
   CircleHelp,
   Cloud,
@@ -19,8 +18,6 @@ import { Avatar } from "@/components/shared";
 import { Field } from "@/components/ui/field";
 import { Segmented } from "@/components/ui/segmented";
 import { BottomSheet } from "@/components/ui/bottom-sheet";
-import { SyncSheet } from "@/components/profile/sync-sheet";
-import { useRemoteUser } from "@/lib/use-remote-user";
 import { useApp } from "@/context/AppContext";
 import { EASE_OUT } from "@/lib/motion";
 import type { UserInfo } from "@/components/onboarding";
@@ -37,9 +34,7 @@ export function ProfileScreen() {
   const router = useRouter();
   const { user, updateUser, setVoiceOpen } = useApp();
   const [editing, setEditing] = useState(false);
-  const [syncing, setSyncing] = useState(false);
   const [draftName, setDraftName] = useState(user.name);
-  const { user: remote } = useRemoteUser();
   const displayName = user.name || "User";
 
   // Seed the draft from the saved name each time, so an abandoned edit
@@ -48,10 +43,6 @@ export function ProfileScreen() {
     setDraftName(user.name);
     setEditing(true);
   };
-
-  const syncNote = remote?.email_verified_at
-    ? (remote.email ?? "Verified")
-    : "Use Echo on another device";
 
   const rows: Row[] = [
     {
@@ -69,13 +60,8 @@ export function ProfileScreen() {
     {
       icon: Cloud,
       label: "Sync across devices",
-      note: syncNote,
-      onClick: () => setSyncing(true),
-      badge: remote?.email_verified_at ? (
-        <span className="inline-flex items-center gap-1 rounded-full bg-emerald/15 px-2 py-0.5 text-[11px] font-medium text-emerald">
-          <Check size={11} /> Synced
-        </span>
-      ) : undefined,
+      note: "Use Echo on another device",
+      badge: <span className="badge-soon">Soon</span>,
     },
     {
       icon: Ear,
@@ -123,9 +109,7 @@ export function ProfileScreen() {
           <div className="min-w-0">
             <p className="font-semibold">{displayName}</p>
             <p className="mt-1 truncate text-sm text-muted-foreground">
-              {remote?.email_verified_at && remote.email
-                ? remote.email
-                : "Tap Sync below to use Echo across devices"}
+              Your memories are saved on this device
             </p>
           </div>
           <button
@@ -248,7 +232,6 @@ export function ProfileScreen() {
           </motion.button>
         </div>
       </BottomSheet>
-      <SyncSheet open={syncing} onClose={() => setSyncing(false)} />
     </>
   );
 }

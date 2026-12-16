@@ -100,20 +100,6 @@ export function AppContextProvider({
       }
       return next;
     });
-
-    const serverPatch: Record<string, unknown> = {};
-    if (patch.name !== undefined) serverPatch.display_name = patch.name;
-    if (patch.currency !== undefined)
-      serverPatch.home_currency = patch.currency;
-    if (patch.reminderTime !== undefined)
-      serverPatch.reminder_time = patch.reminderTime;
-    if (Object.keys(serverPatch).length === 0) return;
-
-    void fetch("/api/me", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(serverPatch),
-    }).catch(() => {});
   };
 
   return (

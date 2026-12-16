@@ -18,20 +18,6 @@ export function OnboardingWrapper({ children }: { children: React.ReactNode }) {
       /* ignore */
     }
 
-    try {
-      await fetch("/api/me", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          display_name: info.name,
-          home_currency: info.currency,
-          reminder_time: info.reminderTime,
-        }),
-      });
-    } catch {
-      /* offline ok; local-only */
-    }
-
     await tx.add({
       accountId: expense.accountId,
       categoryId: expense.categoryId,

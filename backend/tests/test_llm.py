@@ -169,50 +169,35 @@ def test_returns_nothing_for_unparseable_output(model_replies):
 
 
 @pytest.fixture
-def insight_mocks(monkeypatch):
-    m = {
-        "generate_smart_insights": MagicMock(),
-        "get_current_user_id": MagicMock(return_value="user-123"),
-    }
-    monkeypatch.setattr(llm, "generate_smart_insights", m["generate_smart_insights"])
-    monkeypatch.setattr(insights_routes, "get_current_user_id", m["get_current_user_id"])
-    return m
+def generate_insights(monkeypatch):
+    mock = MagicMock()
+    monkeypatch.setattr(llm, "generate_smart_insights", mock)
+    return mock
 
 
-def test_generate_without_a_session_is_a_friendly_message(client, use_db, insight_mocks):
-    use_db()
-    insight_mocks["get_current_user_id"].return_value = None
-    res = client.post("/api/insights/generate")
-    assert res.status_code == 200
-    assert res.json()["message"] == "No transactions found to analyze."
-    insight_mocks["generate_smart_insights"].assert_not_called()
+TX = {"id": "t1", "amountMinor": 1000, "merchantRaw": "Coffee", "transactedAt": "2026-12-01T10:00:00.000Z"}
 
 
-def test_generate_stores_insights_from_the_users_transactions(client, use_db, insight_mocks):
+def test_generate_returns_insights_for_the_sent_transactions(client, generate_insights):
     insights = [
         {"kind": "anomaly", "payload": {"title": "Biggest Memory", "hero_metric": "₹50"}},
         {"kind": "trend", "payload": {"text": "You visited Coffee Shop 2 times", "hero_metric": "2x"}},
     ]
-    insight_mocks["generate_smart_insights"].return_value = insights
-    db = use_db({"transactions": [{"data": [{"amount_minor": 1000, "merchant_raw": "Coffee"}]}]})
-
-    res = client.post("/api/insights/generate")
+    generate_insights.return_value = insights
+    res = client.post("/api/insights/generate", json={"transactions": [TX, {"junk": True}]})
     assert res.status_code == 200
     assert res.json()["insights"] == insights
-    assert db.called("transactions", "eq", "user_id", "user-123")
-    assert db.called("transactions", "limit")
-    assert db.called("insights", "delete")
-    assert db.called("insights", "insert")
+    sent = generate_insights.call_args.args[0]
+    assert sent == [TX]
 
 
-def test_generate_with_no_transactions(client, use_db, insight_mocks):
-    use_db({"transactions": [{"data": []}]})
-    res = client.post("/api/insights/generate")
+def test_generate_with_no_transactions(client, generate_insights):
+    res = client.post("/api/insights/generate", json={"transactions": []})
     assert res.json()["message"] == "No transactions found to analyze."
+    generate_insights.assert_not_called()
 
 
-def test_generate_is_rate_limited(client, use_db, insight_mocks):
-    use_db({"transactions": [{"data": []}] * 10})
+def test_generate_is_rate_limited(client, generate_insights):
     for _ in range(5):
-        assert client.post("/api/insights/generate").status_code == 200
-    assert client.post("/api/insights/generate").status_code == 429
+        assert client.post("/api/insights/generate", json={}).status_code == 200
+    assert client.post("/api/insights/generate", json={}).status_code == 429

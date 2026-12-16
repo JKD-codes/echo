@@ -64,7 +64,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     else setToast("Couldn't save. Please try again.", "error");
   };
 
-  /** The server already saved this transaction; just show it. */
+  /** A whole transaction voice produced: save it. */
   const handleCreated = (expense: Transaction) => {
     tx.ingest(expense);
     haptic("success");
@@ -79,8 +79,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     setToast(`Updated · ${expense.merchantRaw}`);
   };
 
-  const handleDeleted = () => {
-    void tx.refresh();
+  const handleDeleted = (id: string) => {
+    void tx.remove(id);
     haptic("success");
     setVoiceOpen(false);
     setToast("Deleted");

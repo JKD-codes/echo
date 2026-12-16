@@ -21,6 +21,7 @@ import { toUiCategory, useCategories } from "@/lib/use-categories";
 import { useSpeech } from "@/lib/use-speech";
 import { useSpeechSynth } from "@/lib/use-speech-synth";
 import { haptic } from "@/lib/native/haptics";
+import { aiContext } from "@/lib/local-store";
 import type { ParseResult } from "@/lib/parse";
 import type { Transaction } from "@/lib/schema";
 
@@ -55,7 +56,6 @@ export const VoiceSheet = forwardRef<VoiceSheetHandle, VoiceSheetProps>(
     { open, onClose, onSave, onCreated, onUpdated, onDeleted },
     ref,
   ) {
-    const [sessionId] = useState(() => crypto.randomUUID());
     const { categories: rawCats } = useCategories();
     const categories = rawCats.map(toUiCategory);
     const [mode, setMode] = useState<CaptureMode>("listening");
@@ -84,7 +84,7 @@ export const VoiceSheet = forwardRef<VoiceSheetHandle, VoiceSheetProps>(
             const askRes = await fetch("/api/ask", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ transcript: text, sessionId }),
+              body: JSON.stringify({ transcript: text, ...aiContext() }),
             });
             const askData = (await askRes.json().catch(() => ({}))) as {
               result?: ParseResult;
@@ -118,7 +118,7 @@ export const VoiceSheet = forwardRef<VoiceSheetHandle, VoiceSheetProps>(
           const res = await fetch("/api/voice-intent", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ transcript: text }),
+            body: JSON.stringify({ transcript: text, ...aiContext() }),
           });
           const data = (await res.json().catch(() => ({}))) as {
             result?: ParseResult;
@@ -148,7 +148,7 @@ export const VoiceSheet = forwardRef<VoiceSheetHandle, VoiceSheetProps>(
             const askRes = await fetch("/api/ask", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ transcript: text, sessionId }),
+              body: JSON.stringify({ transcript: text, ...aiContext() }),
             });
             const askData = (await askRes.json().catch(() => ({}))) as {
               query?: {

@@ -1,59 +1,37 @@
 """Query engine for spoken questions about transactions.
 
 Resolves relative date ranges, category/merchant filters, and builds the
-headline and spoken summary for the voice UI.
+headline and spoken summary for the voice UI. Runs over the transactions the
+browser sends with the question; nothing is stored server-side.
 """
 
-import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
-from app.categories import list_categories_for_user
-from app.db import get_supabase, rows
-from app.shape import index_categories, money, to_number, to_ui_transaction
-from app.timeutil import iso
+from app.shape import money, to_number
+from app.timeutil import parse_datetime
 
 QueryKind = Literal["sum", "list", "biggest"]
 QueryRange = Literal["today", "yesterday", "this_week", "this_month", "last_month", "all"]
 Direction = Literal["expense", "income"]
 
-# NLQ filter fields/operators the LLM may use. Anything else is dropped.
-NLQ_FIELDS = {"category_id", "merchant_canonical", "merchant_raw", "direction", "transacted_at"}
-NLQ_OPERATORS = {"eq", "ilike", "gte", "lt", "in"}
-
 # Echo's "today" means IST-day boundaries wherever the server runs.
 # Asia/Kolkata is +5:30 with no DST.
 IST_OFFSET = timedelta(hours=5, minutes=30)
-
-# Cap the underlying fetch so a "list all" doesn't pull thousands of rows.
-FETCH_LIMIT = 200
 
 
 @dataclass
 class QueryFilters:
     kind: QueryKind
     range: QueryRange | None
-    # Category name, resolved to an id server-side.
+    # Category name, resolved to an id against the client's categories.
     category_name: str | None
-    # Merchant name, fuzzy-matched.
+    # Merchant name, matched as a case-insensitive substring.
     merchant: str | None
     limit: int | None
     # Restrict to one direction. None = both.
     direction: Direction | None
-    # Advanced spec for complex queries.
-    nlq_spec: dict[str, Any] | None = None
-
-
-def sanitize_filter_text(text: str) -> str:
-    """Prepares LLM-derived text for a double-quoted PostgREST filter value.
-
-    Quoting neutralizes the filter syntax characters (`,` `.` `:` `(` `)`);
-    we strip the characters that could end the quoted string (`"` and
-    backslash) and the LIKE wildcards (`%` `_` `*`).
-    """
-    text = re.sub(r'["\\%_*]', " ", text)
-    return re.sub(r"\s+", " ", text).strip()[:80]
 
 
 def range_bounds(range_: QueryRange | None, now: datetime) -> tuple[datetime, datetime] | None:
@@ -97,114 +75,66 @@ def _range_label(range_: QueryRange | None) -> str:
     }.get(range_ or "all", "so far")
 
 
-def _is_scalar(v: Any) -> bool:
-    return isinstance(v, (str, int, float, bool))
+def _matches(
+    tx: dict[str, Any],
+    filters: QueryFilters,
+    bounds: tuple[datetime, datetime] | None,
+    category_id: str | None,
+) -> bool:
+    if bounds:
+        at = parse_datetime(tx.get("transactedAt") or "")
+        if at is None or not (bounds[0] <= at < bounds[1]):
+            return False
+    if filters.category_name and tx.get("categoryId") != category_id:
+        return False
+    if filters.direction and tx.get("direction") != filters.direction:
+        return False
+    if filters.merchant:
+        wanted = filters.merchant.strip().lower()
+        names = f"{tx.get('merchantRaw') or ''} {tx.get('merchantCanonical') or ''}".lower()
+        if wanted and wanted not in names:
+            return False
+    return True
 
 
-def _aggregate_nlq(spec: dict[str, Any], top: list[dict[str, Any]]) -> float | None:
-    amounts = [to_number(r["amount_minor"]) for r in top]
-    if not amounts:
-        return None
-    agg = spec.get("aggregate")
-    if agg == "sum":
-        return sum(amounts)
-    if agg == "count":
-        return len(amounts)
-    if agg == "max":
-        return max(amounts)
-    if agg == "min":
-        return min(amounts)
-    if agg == "avg":
-        return round(sum(amounts) / len(amounts))
-    return None
-
-
-def run_query(user_id: str, filters: QueryFilters) -> dict[str, Any]:
-    """Runs a spoken query and returns the data plus human-readable summaries."""
+def run_query(
+    transactions: list[dict[str, Any]],
+    categories: list[dict[str, Any]],
+    filters: QueryFilters,
+) -> dict[str, Any]:
+    """Runs a spoken query over the given transactions (UI shape, see
+    lib/schema.ts) and returns the matching rows plus readable summaries."""
     range_ = filters.range or "all"
-    now = datetime.now(timezone.utc)
+    bounds = range_bounds(range_, datetime.now(timezone.utc))
 
-    try:
-        cats = list_categories_for_user(user_id)
-    except Exception:
-        cats = []
     category_id = None
     if filters.category_name:
         wanted = filters.category_name.lower()
-        category_id = next((c["id"] for c in cats if c["name"].lower() == wanted), None)
+        category_id = next(
+            (c.get("id") for c in categories if str(c.get("name", "")).lower() == wanted), None
+        )
 
-    q = (
-        get_supabase()
-        .table("transactions")
-        .select("*")
-        .eq("user_id", user_id)
-        .is_("deleted_at", "null")
-        .order("transacted_at", desc=True)
-    )
+    data = [t for t in transactions if _matches(t, filters, bounds, category_id)]
+    data.sort(key=lambda t: t.get("transactedAt") or "", reverse=True)
 
-    if filters.nlq_spec:
-        bounds = range_bounds(filters.nlq_spec.get("range") or "all", now)
-        if bounds:
-            q = q.gte("transacted_at", iso(bounds[0])).lt("transacted_at", iso(bounds[1]))
-        for f in filters.nlq_spec.get("filters") or []:
-            field_, op, value = f.get("field"), f.get("operator"), f.get("value")
-            if not isinstance(field_, str) or not isinstance(op, str):
-                continue
-            if field_ not in NLQ_FIELDS or op not in NLQ_OPERATORS:
-                continue
-            if op == "in":
-                if isinstance(value, list) and all(_is_scalar(v) for v in value):
-                    q = q.in_(field_, value)
-                continue
-            if not _is_scalar(value):
-                continue
-            if op == "eq":
-                q = q.eq(field_, value)
-            elif op == "ilike":
-                q = q.ilike(field_, f"%{value}%")
-            elif op == "gte":
-                q = q.gte(field_, value)
-            elif op == "lt":
-                q = q.lt(field_, value)
-    else:
-        bounds = range_bounds(range_, now)
-        if bounds:
-            q = q.gte("transacted_at", iso(bounds[0])).lt("transacted_at", iso(bounds[1]))
-        if category_id:
-            q = q.eq("category_id", category_id)
-        if filters.direction:
-            q = q.eq("direction", filters.direction)
-        merchant = sanitize_filter_text(filters.merchant) if filters.merchant else ""
-        if merchant:
-            q = q.or_(
-                f'merchant_canonical.ilike."%{merchant}%",merchant_raw.ilike."%{merchant}%"'
-            )
-
-    data = rows(q.limit(FETCH_LIMIT).execute())
-
-    top = list(data)
+    top = data
     if filters.kind == "biggest":
-        top = sorted(top, key=lambda r: to_number(r["amount_minor"]), reverse=True)[:1]
+        top = sorted(data, key=lambda t: to_number(t["amountMinor"]), reverse=True)[:1]
     elif filters.kind == "list":
-        top = top[: filters.limit or 5]
+        top = data[: filters.limit or 5]
 
-    ui_cats = index_categories(cats)
-    ui_rows = [to_ui_transaction(r, ui_cats) for r in top]
-
-    if filters.nlq_spec:
-        total = _aggregate_nlq(filters.nlq_spec, top)
-    elif filters.kind == "biggest":
-        total = ui_rows[0]["amountMinor"] if ui_rows else None
+    if filters.kind == "biggest":
+        total = to_number(top[0]["amountMinor"]) if top else None
     else:
-        total = sum(to_number(r["amount_minor"]) for r in top)
+        total = sum(to_number(t["amountMinor"]) for t in top)
 
     return {
         "kind": filters.kind,
         "range": range_,
-        "headline": _build_headline(filters, total or 0, len(ui_rows)),
-        "spoken": _build_spoken(filters, total or 0, len(ui_rows)),
+        "headline": _build_headline(filters, total or 0, len(top)),
+        "spoken": _build_spoken(filters, total or 0, len(top)),
         "total": None if filters.kind == "list" else total,
-        "rows": ui_rows,
+        "rows": top,
         "filters": {"categoryName": filters.category_name, "merchant": filters.merchant},
     }
 

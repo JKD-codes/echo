@@ -1,146 +1,143 @@
 import type { Transaction } from "@/lib/schema";
-import type { BulkRowInput, EditTransactionPatch } from "@/lib/use-transactions";
+import type {
+  BulkRowInput,
+  EditTransactionPatch,
+  NewTransaction,
+} from "@/lib/use-transactions";
+import {
+  decorate,
+  loadCategories,
+  loadTransactions,
+  newId,
+  saveTransactions,
+} from "@/lib/local-store";
 
-/** Key older versions of Echo used to keep guest transactions in the browser. */
-const LEGACY_LOCAL_KEY = "echo-tx-local-v1";
+const MAX_MERCHANT = 200;
+const MAX_NOTE = 500;
 
-/** Reads transactions left in localStorage by older versions of Echo. */
-export function readLegacyLocalTransactions(): Transaction[] {
-  try {
-    const data = window.localStorage.getItem(LEGACY_LOCAL_KEY);
-    const parsed: unknown = data ? JSON.parse(data) : [];
-    return Array.isArray(parsed) ? (parsed as Transaction[]) : [];
-  } catch {
-    return [];
-  }
+function cleanAmount(value: unknown): number {
+  const n = typeof value === "number" ? Math.round(value) : NaN;
+  if (!Number.isFinite(n) || n <= 0) throw new Error("Amount must be a positive number");
+  return n;
 }
 
-export function clearLegacyLocalTransactions(): void {
-  try {
-    window.localStorage.removeItem(LEGACY_LOCAL_KEY);
-  } catch {
-    /* ignore */
-  }
+function cleanMerchant(value: unknown): string {
+  const s = typeof value === "string" ? value.trim().slice(0, MAX_MERCHANT) : "";
+  if (!s) throw new Error("Merchant is required");
+  return s;
 }
 
-/** Reads `{ error }` from a failed response, falling back to the status. */
-async function errorFrom(res: Response, action: string): Promise<Error> {
-  const json = (await res.json().catch(() => ({}))) as { error?: string };
-  return new Error(json.error ?? `${action} failed (${res.status})`);
+function cleanDate(value: unknown): string {
+  const d = typeof value === "string" && value ? new Date(value) : new Date();
+  return Number.isNaN(d.getTime()) ? new Date().toISOString() : d.toISOString();
 }
 
-function patchToBody(patch: EditTransactionPatch): Record<string, unknown> {
-  const body: Record<string, unknown> = {};
-  if (patch.amountMinor !== undefined) body.amount_minor = patch.amountMinor;
-  if (patch.currency !== undefined) body.currency = patch.currency;
-  if (patch.merchantRaw !== undefined) body.merchant_raw = patch.merchantRaw;
-  if (patch.merchantCanonical !== undefined) {
-    body.merchant_canonical = patch.merchantCanonical;
-  }
-  if (patch.categoryId !== undefined) body.category_id = patch.categoryId;
-  if (patch.note !== undefined) body.note = patch.note;
-  if (patch.transactedAt !== undefined) body.transacted_at = patch.transactedAt;
-  if (patch.direction !== undefined) body.direction = patch.direction;
-  return body;
-}
-
-/** Client for the /api/transactions endpoints. Throws on failure. */
-export class ApiStorageProvider {
+/** Keeps every transaction in this browser's localStorage. */
+export class LocalStorageProvider {
   async list(): Promise<{ transactions: Transaction[]; configured: boolean }> {
-    const res = await fetch("/api/transactions", { cache: "no-store" });
-    if (!res.ok) throw await errorFrom(res, "Load");
-    const json = (await res.json()) as {
-      transactions?: Transaction[];
-      configured?: boolean;
-    };
-    return {
-      transactions: json.transactions ?? [],
-      configured: json.configured !== false,
-    };
+    return { transactions: loadTransactions(), configured: true };
   }
 
-  async add(patch: Partial<Transaction>): Promise<Transaction> {
-    const res = await fetch("/api/transactions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        amount_minor: patch.amountMinor,
-        currency: patch.currency,
-        direction: patch.direction,
-        merchant_raw: patch.merchantRaw,
-        merchant_canonical: patch.merchantCanonical ?? patch.merchantRaw,
-        category_id: patch.categoryId,
-        source: patch.source,
-        confidence: patch.confidence,
-        raw_transcript: patch.rawTranscript,
-        transacted_at: patch.transactedAt,
-        note: patch.note ?? null,
-      }),
-    });
-    if (!res.ok) throw await errorFrom(res, "Save");
-    const json = (await res.json()) as { transaction: Transaction };
-    return json.transaction;
+  async add(patch: Partial<NewTransaction>): Promise<Transaction> {
+    const now = new Date().toISOString();
+    const tx: Transaction = {
+      id: newId(),
+      userId: "local",
+      accountId: "local",
+      categoryId: patch.categoryId ?? null,
+      amountMinor: cleanAmount(patch.amountMinor),
+      currency: patch.currency || "INR",
+      direction: patch.direction ?? "expense",
+      merchantRaw: cleanMerchant(patch.merchantRaw),
+      merchantCanonical: patch.merchantCanonical ?? patch.merchantRaw ?? null,
+      note: patch.note ? String(patch.note).slice(0, MAX_NOTE) : undefined,
+      transactedAt: cleanDate(patch.transactedAt),
+      createdAt: now,
+      source: patch.source ?? "manual",
+      confidence: patch.confidence ?? null,
+      rawTranscript: patch.rawTranscript ?? null,
+      clarified: patch.clarified ?? false,
+      icon: "",
+      tone: "neutral",
+      date: "",
+      categoryName: null,
+    };
+    saveTransactions([tx, ...loadTransactions()]);
+    return decorate(tx, loadCategories());
+  }
+
+  /** Saves a whole transaction (one the voice backend changed), replacing any with the same id. */
+  async put(tx: Transaction): Promise<Transaction> {
+    const all = loadTransactions().filter((t) => t.id !== tx.id);
+    saveTransactions([tx, ...all]);
+    return decorate(tx, loadCategories());
   }
 
   async update(id: string, patch: EditTransactionPatch): Promise<Transaction> {
-    const res = await fetch(`/api/transactions/${encodeURIComponent(id)}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(patchToBody(patch)),
-    });
-    if (!res.ok) throw await errorFrom(res, "Update");
-    const json = (await res.json()) as { transaction: Transaction };
-    return json.transaction;
+    const all = loadTransactions();
+    const current = all.find((t) => t.id === id);
+    if (!current) throw new Error("That transaction no longer exists");
+    const next: Transaction = { ...current };
+    if (patch.amountMinor !== undefined) next.amountMinor = cleanAmount(patch.amountMinor);
+    if (patch.currency !== undefined) next.currency = patch.currency;
+    if (patch.merchantRaw !== undefined) next.merchantRaw = cleanMerchant(patch.merchantRaw);
+    if (patch.merchantCanonical !== undefined) next.merchantCanonical = patch.merchantCanonical;
+    if (patch.categoryId !== undefined) next.categoryId = patch.categoryId;
+    if (patch.note !== undefined) next.note = patch.note ? patch.note.slice(0, MAX_NOTE) : undefined;
+    if (patch.transactedAt !== undefined) next.transactedAt = cleanDate(patch.transactedAt);
+    if (patch.direction !== undefined) next.direction = patch.direction;
+    saveTransactions(all.map((t) => (t.id === id ? next : t)));
+    return decorate(next, loadCategories());
   }
 
   /** @returns True once the transaction is gone (including "already gone"). */
   async remove(id: string): Promise<boolean> {
-    const res = await fetch(`/api/transactions/${encodeURIComponent(id)}`, {
-      method: "DELETE",
-    });
-    if (res.status === 204 || res.status === 404) return true;
-    throw await errorFrom(res, "Delete");
+    saveTransactions(loadTransactions().filter((t) => t.id !== id));
+    return true;
   }
 
   async bulkAdd(rows: BulkRowInput[]): Promise<{
     transactions: Transaction[];
     failures: Array<{ rowIndex: number; error: string }>;
   }> {
-    const res = await fetch("/api/transactions/bulk", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        rows: rows.map((r) => ({
-          date: r.date ?? null,
-          amount_minor: r.amountMinor,
-          currency: r.currency,
-          merchant_raw: r.merchantRaw,
-          merchant_canonical: r.merchantCanonical,
-          category_id: r.categoryId ?? null,
-          category_name: r.categoryName ?? null,
-          note: r.note ?? null,
-          direction: r.direction,
-        })),
-      }),
+    const categories = loadCategories();
+    const byName = new Map(categories.map((c) => [c.name.trim().toLowerCase(), c.id]));
+    const known = new Set(categories.map((c) => c.id));
+    const created: Transaction[] = [];
+    const failures: Array<{ rowIndex: number; error: string }> = [];
+    rows.forEach((r, rowIndex) => {
+      try {
+        const categoryId =
+          (r.categoryId && known.has(r.categoryId) ? r.categoryId : null) ??
+          (r.categoryName ? byName.get(r.categoryName.trim().toLowerCase()) ?? null : null);
+        const now = new Date().toISOString();
+        created.push({
+          id: newId(),
+          userId: "local",
+          accountId: "local",
+          categoryId,
+          amountMinor: cleanAmount(r.amountMinor),
+          currency: r.currency || "INR",
+          direction: r.direction ?? "expense",
+          merchantRaw: cleanMerchant(r.merchantRaw),
+          merchantCanonical: r.merchantCanonical ?? r.merchantRaw,
+          note: r.note ? r.note.slice(0, MAX_NOTE) : undefined,
+          transactedAt: cleanDate(r.date),
+          createdAt: now,
+          source: "import",
+          confidence: null,
+          rawTranscript: null,
+          clarified: false,
+          icon: "",
+          tone: "neutral",
+          date: "",
+          categoryName: null,
+        });
+      } catch (e) {
+        failures.push({ rowIndex, error: e instanceof Error ? e.message : "Invalid row" });
+      }
     });
-    if (!res.ok) throw await errorFrom(res, "Import");
-    const json = (await res.json()) as {
-      transactions?: Transaction[];
-      failures?: Array<{ rowIndex: number; error: string }>;
-    };
-    return {
-      transactions: json.transactions ?? [],
-      failures: json.failures ?? [],
-    };
-  }
-
-  /** Uploads transactions from older, browser-only versions of Echo. */
-  async migrate(transactions: Transaction[]): Promise<void> {
-    const res = await fetch("/api/transactions/migrate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ transactions }),
-    });
-    if (!res.ok) throw await errorFrom(res, "Migration");
+    if (created.length > 0) saveTransactions([...created, ...loadTransactions()]);
+    return { transactions: created.map((t) => decorate(t, categories)), failures };
   }
 }

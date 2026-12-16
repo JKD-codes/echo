@@ -2,7 +2,7 @@
  * @file use-categories.ts
  * @description Custom hook for managing spending categories.
  * Provides stateful access to category lists and operations to create,
- * update, and remove categories via the Categories API.
+ * update, and remove categories, kept in localStorage.
  */
 
 "use client";
@@ -12,6 +12,13 @@ import { useCallback, useEffect, useState } from "react";
 import type { Category, Tone } from "@/lib/schema";
 import type { DbCategory } from "@/lib/schema";
 import type { IconName } from "@/lib/icon-vocab";
+import {
+  STORE_EVENT,
+  loadCategories,
+  loadTransactions,
+  newId,
+  saveCategories,
+} from "@/lib/local-store";
 
 export interface CreateCategoryInput {
   /** The display name of the category. */
@@ -39,13 +46,13 @@ export interface UpdateCategoryInput {
 export type CategoriesState = {
   /** The list of all available categories (system + user). */
   categories: DbCategory[];
-  /** True if the categories have been initialized for the user. */
+  /** Always true: categories live in this browser. */
   configured: boolean;
   /** True while fetching category data. */
   loading: boolean;
   /** Error message from the last operation, if any. */
   error: string | null;
-  /** Re-fetches the category list from the server. */
+  /** Re-reads the category list from localStorage. */
   refresh: () => Promise<void>;
   /** Creates a new custom category. */
   create: (patch: CreateCategoryInput) => Promise<DbCategory | null>;
@@ -53,130 +60,125 @@ export type CategoriesState = {
   update: (id: string, patch: UpdateCategoryInput) => Promise<DbCategory | null>;
   /**
    * Removes a custom category.
-   * @returns False if the category is still referenced by transactions/budgets (409 Conflict).
+   * @returns False if it is built in or still used by transactions.
    */
   remove: (id: string) => Promise<boolean>;
 };
 
+/** A category the user can edit (system rows have no user_id). */
+function isOwn(c: DbCategory | undefined): c is DbCategory {
+  return !!c && c.user_id !== null;
+}
+
 /**
- * Hook for managing the application's category system.
- * Handles fetching, creating, updating, and deleting categories.
+ * Hook for managing the application's category system, stored in
+ * localStorage. Every instance re-reads the store when any of them writes.
  * @returns A state object with categories and management functions.
  */
 export function useCategories(): CategoriesState {
   const [categories, setCategories] = useState<DbCategory[]>([]);
-  const [configured, setConfigured] = useState(true);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
-    try {
-      setLoading(true);
-      const res = await fetch("/api/categories", { cache: "no-store" });
-      if (!res.ok) {
-        setError(`Failed to load (${res.status})`);
-        return;
-      }
-      const json = (await res.json()) as {
-        categories: DbCategory[];
-        configured: boolean;
-        error?: string;
-      };
-      setCategories(json.categories ?? []);
-      setConfigured(Boolean(json.configured));
-      setError(json.error ?? null);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Network error");
-    } finally {
-      setLoading(false);
-    }
+    setCategories(loadCategories());
+    setLoading(false);
   }, []);
+
+  useEffect(() => {
+    void refresh();
+    const onChange = () => void refresh();
+    window.addEventListener(STORE_EVENT, onChange);
+    window.addEventListener("storage", onChange);
+    return () => {
+      window.removeEventListener(STORE_EVENT, onChange);
+      window.removeEventListener("storage", onChange);
+    };
+  }, [refresh]);
 
   const create = useCallback(
     async (patch: CreateCategoryInput): Promise<DbCategory | null> => {
-      try {
-        const res = await fetch("/api/categories", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(patch),
-        });
-        const json = (await res.json().catch(() => ({}))) as {
-          category?: DbCategory;
-          error?: string;
-        };
-        if (!res.ok || !json.category) {
-          setError(json.error ?? `Create failed (${res.status})`);
-          return null;
-        }
-        setCategories((prev) => [json.category!, ...prev]);
-        return json.category;
-      } catch (e) {
-        setError(e instanceof Error ? e.message : "Network error");
+      const name = patch.name.trim().slice(0, 40);
+      const all = loadCategories();
+      if (!name) {
+        setError("Name is required");
         return null;
       }
+      if (all.some((c) => c.name.trim().toLowerCase() === name.toLowerCase())) {
+        setError("A category with that name already exists");
+        return null;
+      }
+      const category: DbCategory = {
+        id: newId(),
+        user_id: "local",
+        parent_id: null,
+        name,
+        icon: patch.icon ?? null,
+        color: null,
+        tone: patch.tone ?? "neutral",
+        sort_order: patch.sort_order ?? 100,
+      };
+      saveCategories([...all, category]);
+      setError(null);
+      return category;
     },
     [],
   );
 
   const update = useCallback(
-    async (
-      id: string,
-      patch: UpdateCategoryInput,
-    ): Promise<DbCategory | null> => {
-      try {
-        const res = await fetch(`/api/categories/${id}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(patch),
-        });
-        const json = (await res.json().catch(() => ({}))) as {
-          category?: DbCategory;
-          error?: string;
-        };
-        if (!res.ok || !json.category) {
-          setError(json.error ?? `Update failed (${res.status})`);
-          return null;
-        }
-        setCategories((prev) =>
-          prev.map((c) => (c.id === id ? json.category! : c)),
-        );
-        return json.category;
-      } catch (e) {
-        setError(e instanceof Error ? e.message : "Network error");
+    async (id: string, patch: UpdateCategoryInput): Promise<DbCategory | null> => {
+      const all = loadCategories();
+      const current = all.find((c) => c.id === id);
+      if (!isOwn(current)) {
+        setError("Built-in categories can't be edited");
         return null;
       }
+      const name = patch.name?.trim().slice(0, 40);
+      if (patch.name !== undefined && !name) {
+        setError("Name is required");
+        return null;
+      }
+      if (
+        name &&
+        all.some((c) => c.id !== id && c.name.trim().toLowerCase() === name.toLowerCase())
+      ) {
+        setError("A category with that name already exists");
+        return null;
+      }
+      const next: DbCategory = {
+        ...current,
+        ...(name ? { name } : {}),
+        ...(patch.icon !== undefined ? { icon: patch.icon } : {}),
+        ...(patch.tone !== undefined ? { tone: patch.tone } : {}),
+        ...(patch.sort_order !== undefined ? { sort_order: patch.sort_order } : {}),
+      };
+      saveCategories(all.map((c) => (c.id === id ? next : c)));
+      setError(null);
+      return next;
     },
     [],
   );
 
   const remove = useCallback(async (id: string): Promise<boolean> => {
-    try {
-      const res = await fetch(`/api/categories/${id}`, { method: "DELETE" });
-      if (res.status === 204) {
-        setCategories((prev) => prev.filter((c) => c.id !== id));
-        return true;
-      }
-      const json = (await res.json().catch(() => ({}))) as { error?: string };
-      // 404 is "already gone" — treat as success locally.
-      if (res.status === 404) {
-        setCategories((prev) => prev.filter((c) => c.id !== id));
-        return true;
-      }
-      setError(json.error ?? `Delete failed (${res.status})`);
-      return false;
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Network error");
+    const all = loadCategories();
+    const current = all.find((c) => c.id === id);
+    if (!current) return true;
+    if (!isOwn(current)) {
+      setError("Built-in categories can't be deleted");
       return false;
     }
+    if (loadTransactions().some((t) => t.categoryId === id)) {
+      setError("This category is still used by some memories");
+      return false;
+    }
+    saveCategories(all.filter((c) => c.id !== id));
+    setError(null);
+    return true;
   }, []);
-
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
 
   return {
     categories,
-    configured,
+    configured: true,
     loading,
     error,
     refresh,

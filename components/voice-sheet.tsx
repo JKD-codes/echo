@@ -12,6 +12,7 @@ import {
   CircleDollarSign,
 } from "lucide-react";
 import { BottomSheet } from "@/components/ui/bottom-sheet";
+import { BulbulOrb } from "@/components/bulbul-orb";
 import { Field } from "@/components/ui/field";
 import { AmountStepper } from "@/components/ui/amount-stepper";
 import { Segmented } from "@/components/ui/segmented";
@@ -476,21 +477,24 @@ function ListeningState({
       exit={{ opacity: 0, y: -8 }}
       transition={{ duration: 0.24 }}
     >
-      <div
-        className="voice-orb listening"
-        style={{ viewTransitionName: "echo-orb" }}
-      >
-        <span className="orb-pulse-ring" />
-        <span className="orb-pulse-ring" />
-        <span className="orb-pulse-ring" />
-        <Mic size={30} />
-      </div>
+      <BulbulOrb state="listening" size={172} />
       {transcript ? (
         <p className="mt-1 text-base font-medium text-foreground">
           “{normalizeTranscript(transcript)}”
         </p>
       ) : (
-        <p className="font-medium">Echo is listening</p>
+        <div className="flex items-center gap-2.5">
+          {listening && (
+            <span className="bulbul-wave-bars" aria-hidden="true">
+              <span />
+              <span />
+              <span />
+              <span />
+              <span />
+            </span>
+          )}
+          <p className="font-medium">Echo is listening</p>
+        </div>
       )}
       {supported ? (
         <p className="text-sm text-muted-foreground">
@@ -537,14 +541,7 @@ function ParsingState({ transcript }: { transcript: string }) {
       exit={{ opacity: 0, y: -8 }}
       transition={{ duration: 0.24 }}
     >
-      <div
-        className="voice-orb listening"
-        style={{ viewTransitionName: "echo-orb" }}
-      >
-        <span className="orb-pulse-ring" />
-        <span className="orb-pulse-ring" />
-        <span className="orb-pulse-ring" />
-      </div>
+      <BulbulOrb state="thinking" size={164} />
       {transcript && (
         <p className="mt-1 text-sm text-muted-foreground">
           “{normalizeTranscript(transcript)}”

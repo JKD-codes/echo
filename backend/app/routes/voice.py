@@ -8,6 +8,7 @@ Everything the LLM returns is treated as untrusted input: ids must match a
 transaction the client sent, and amounts and dates are re-validated.
 """
 
+import json
 import logging
 import os
 import re
@@ -40,6 +41,8 @@ MAX_CLIENT_CATEGORIES = 200
 RECENT_FOR_PARSER = 5
 # Voice notes are short; anything bigger is not a voice note.
 MAX_AUDIO_BYTES = 10 * 1024 * 1024
+# The transactions/categories JSON sent alongside audio to /api/voice.
+MAX_CONTEXT_BYTES = 2 * 1024 * 1024
 WHISPER_MODEL = os.getenv("GROQ_WHISPER_MODEL", "whisper-large-v3-turbo")
 # Sarvam speech-to-text is the primary transcriber when SARVAM_API_KEY is set:
 # it handles Indian languages, accents and Hinglish. Groq Whisper is the fallback.
@@ -112,8 +115,14 @@ def _parse(transcript: str, api_key: str, context: str, recent=None) -> dict[str
 async def read_audio_upload(request: Request) -> tuple[str, bytes, str]:
     """Reads and checks a multipart `file` upload plus its `language` hint.
     Returns (filename, audio bytes, two-letter language)."""
+    filename, audio, language, _ = await read_audio_form(request)
+    return filename, audio, language
+
+
+async def read_audio_form(request: Request) -> tuple[str, bytes, str, Any]:
+    """read_audio_upload, plus the parsed form for any other fields."""
     declared = int(request.headers.get("content-length") or 0)
-    if declared > MAX_AUDIO_BYTES + 64 * 1024:
+    if declared > MAX_AUDIO_BYTES + MAX_CONTEXT_BYTES:
         raise ApiError(413, "Audio too large")
 
     try:
@@ -134,7 +143,7 @@ async def read_audio_upload(request: Request) -> tuple[str, bytes, str]:
     # A language hint improves accuracy for en-IN users on short utterances.
     requested = str(form.get("language") or "en")
     language = requested if re.fullmatch(r"[a-z]{2}", requested) else "en"
-    return file.filename or "audio.webm", audio, language
+    return file.filename or "audio.webm", audio, language, form
 
 
 def _audio_mime(filename: str) -> str:
@@ -260,10 +269,12 @@ def answer_question(
     api_key: str,
     transactions: list[dict[str, Any]],
     categories: list[dict[str, Any]],
+    parsed: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Parses a question, runs it over the transactions and phrases a
-    spoken answer."""
-    parsed = _parse(transcript, api_key, "ask")
+    """Parses a question (unless `parsed` is given), runs it over the
+    transactions and phrases a spoken answer."""
+    if parsed is None:
+        parsed = _parse(transcript, api_key, "ask")
 
     # If the parser heard something else (e.g. "create"), still answer it as
     # a question.
@@ -332,23 +343,15 @@ def act_on_transcript(
     api_key: str,
     transactions: list[dict[str, Any]],
     categories: list[dict[str, Any]],
+    parsed: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Parses a spoken command into a change for the client to apply:
     `draft` (create), `transaction` (the updated row) or `deletedId`.
     Queries are left to answer_question."""
-    newest = sorted(transactions, key=lambda t: t["transactedAt"], reverse=True)
-    recent = [
-        {
-            "id": t["id"],
-            "transactedAt": t["transactedAt"],
-            "merchantRaw": t.get("merchantRaw") or "",
-            "amount": t["amountMinor"],
-        }
-        for t in newest[:RECENT_FOR_PARSER]
-    ]
     by_id = {t["id"]: t for t in transactions}
 
-    parsed = _parse(transcript, api_key, "voice-intent", recent)
+    if parsed is None:
+        parsed = _parse(transcript, api_key, "voice-intent", recent_for_parser(transactions))
     response: dict[str, Any] = {"result": parsed}
 
     if parsed["action"] == "update":
@@ -419,3 +422,74 @@ def act_on_transcript(
         "confidence": parsed["confidence"],
     }
     return response
+
+
+# ---------------------------------------------------------------------------
+# One-shot voice: audio in, action or answer out
+# ---------------------------------------------------------------------------
+
+
+def recent_for_parser(transactions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    newest = sorted(transactions, key=lambda t: t["transactedAt"], reverse=True)
+    return [
+        {
+            "id": t["id"],
+            "transactedAt": t["transactedAt"],
+            "merchantRaw": t.get("merchantRaw") or "",
+            "amount": t["amountMinor"],
+        }
+        for t in newest[:RECENT_FOR_PARSER]
+    ]
+
+
+def _form_context(form: Any) -> dict[str, Any]:
+    raw = form.get("context")
+    if not isinstance(raw, str) or not raw:
+        return {}
+    if len(raw) > MAX_CONTEXT_BYTES:
+        raise ApiError(413, "Context too large")
+    try:
+        value = json.loads(raw)
+    except ValueError as exc:
+        raise ApiError(400, "'context' must be JSON") from exc
+    return value if isinstance(value, dict) else {}
+
+
+@router.post("/voice")
+async def voice(request: Request):
+    """Audio → transcript → one parse → the change to apply, or the answer
+    to a question. Saves the client a round trip and a second parse that
+    /api/transcribe followed by /api/voice-intent and /api/ask would cost.
+
+    Multipart fields: `file` (audio), `language`, and `context`: a JSON
+    object of {transactions, categories} like the JSON routes take."""
+    rate_limit(request, "llm", 30, 60)
+    filename, audio, language, form = await read_audio_form(request)
+    context = _form_context(form)
+    groq_key = groq_api_key()
+    if not groq_key and not sarvam_api_key():
+        raise ApiError(503, "Transcription isn't configured on this deployment.")
+    try:
+        text = await run_in_threadpool(speech_to_text, groq_key, filename, audio, language)
+    except Exception as exc:
+        log.exception("[voice] speech-to-text failed")
+        raise ApiError(502, "Transcription failed") from exc
+
+    text = text.strip()[:MAX_TRANSCRIPT]
+    if not text:
+        return {"transcript": ""}
+    if not groq_key:
+        raise ApiError(503, "Voice input isn't configured on this deployment.")
+
+    transactions = client_transactions(context)
+    categories = client_categories(context)
+    parsed = await run_in_threadpool(
+        _parse, text, groq_key, "voice", recent_for_parser(transactions)
+    )
+    if parsed["action"] == "query":
+        response = await run_in_threadpool(
+            answer_question, text, groq_key, transactions, categories, parsed
+        )
+    else:
+        response = act_on_transcript(text, groq_key, transactions, categories, parsed)
+    return {"transcript": text, **response}

@@ -9,23 +9,22 @@ import {
   Tag as TagIcon,
   Type,
   Volume2,
-  CircleDollarSign,
 } from "lucide-react";
 import { BottomSheet } from "@/components/ui/bottom-sheet";
-import { BulbulOrb } from "@/components/bulbul-orb";
+import { LiveListening } from "@/components/voice/live-listening";
+import { TxGlyph } from "@/components/transaction-row";
 import { Field } from "@/components/ui/field";
 import { AmountStepper } from "@/components/ui/amount-stepper";
 import { Segmented } from "@/components/ui/segmented";
-import { money, normalizeTranscript } from "@/lib/fmt";
+import { money } from "@/lib/fmt";
 import { toUiCategory, useCategories } from "@/lib/use-categories";
 import { useSpeech } from "@/lib/use-speech";
 import { useSpeechSynth } from "@/lib/use-speech-synth";
 import { haptic } from "@/lib/native/haptics";
-import { aiContext } from "@/lib/local-store";
-import type { ParseResult } from "@/lib/parse";
+import { sendVoice } from "@/lib/voice-api";
 import type { Transaction } from "@/lib/schema";
 
-type CaptureMode = "listening" | "confirm" | "manual" | "parsing" | "answer";
+type CaptureMode = "listening" | "confirm" | "manual" | "answer";
 
 interface AnswerState {
   headline: string;
@@ -69,195 +68,111 @@ export const VoiceSheet = forwardRef<VoiceSheetHandle, VoiceSheetProps>(
     const [answer, setAnswer] = useState<AnswerState | null>(null);
     const synth = useSpeechSynth();
 
-    const speech = useSpeech({
-      onFinal: async (text) => {
-        setTranscript(text);
-        if (!text) return;
-        setMode("parsing");
-        try {
-          const lowered = text.toLowerCase();
-          const looksLikeQuestion =
-            /^(how much|what (did|was|have)|show me|total|sum|biggest|largest|most|list)/i.test(
-              lowered,
-            );
-          if (looksLikeQuestion) {
-            const askRes = await fetch("/api/ask", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ transcript: text, ...aiContext() }),
-            });
-            const askData = (await askRes.json().catch(() => ({}))) as {
-              result?: ParseResult;
-              query?: {
-                headline: string;
-                spoken: string;
-                rows: Transaction[];
-                kind: "sum" | "list" | "biggest";
-              };
-              error?: string;
-              warning?: string;
-            };
-            if (!askRes.ok || askData.error) {
-              throw new Error(askData.error ?? `HTTP ${askRes.status}`);
-            }
-            if (!askData.query) {
-              throw new Error("Empty response from /api/ask");
-            }
-            setAnswer({
-              headline: askData.query.headline,
-              spoken: askData.query.spoken,
-              rows: askData.query.rows ?? [],
-              kind: askData.query.kind,
-            });
-            setMode("answer");
-            haptic("success");
-            if (askData.query.spoken) synth.speak(askData.query.spoken);
-            return;
-          }
+    const handleVoice = async (audio: Blob, filename: string) => {
+      setParseError(null);
+      let data;
+      try {
+        data = await sendVoice(audio, filename);
+      } catch (e) {
+        haptic("error");
+        speech.done(e instanceof Error ? e.message : "Voice request failed");
+        return;
+      }
+      const text = data.transcript ?? "";
+      setTranscript(text);
+      if (!text) {
+        haptic("warning");
+        speech.done("I couldn't make that out. Try again, a little closer to the mic.");
+        return;
+      }
+      speech.done();
+      const result = data.result;
 
-          const res = await fetch("/api/voice-intent", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ transcript: text, ...aiContext() }),
-          });
-          const data = (await res.json().catch(() => ({}))) as {
-            result?: ParseResult;
-            draft?: {
-              amount: number;
-              merchant: string;
-              categoryId: string | null;
-              direction: "expense" | "income";
-              transactedAt: string;
-              rawTranscript: string;
-              confidence: number;
-            };
-            transaction?: Transaction;
-            deletedId?: string;
-            warning?: string;
-            error?: string;
-          };
-          if (!res.ok || data.error) {
-            throw new Error(data.error ?? `HTTP ${res.status}`);
-          }
-          const result = data.result;
-          if (!result) {
-            throw new Error("Empty response from voice intent");
-          }
+      if (data.query) {
+        setAnswer({
+          headline: data.query.headline,
+          spoken: data.query.spoken,
+          rows: data.query.rows ?? [],
+          kind: data.query.kind,
+        });
+        setMode("answer");
+        haptic("success");
+        if (data.query.spoken) synth.speak(data.query.spoken);
+        return;
+      }
+      if (!result) {
+        setParseError("Couldn't understand that.");
+        setMode("manual");
+        return;
+      }
+      if (result.action === "update" && data.transaction) {
+        onUpdated?.(data.transaction);
+        onClose();
+        return;
+      }
+      if (result.action === "delete" && data.deletedId) {
+        onDeleted?.(data.deletedId);
+        onClose();
+        return;
+      }
+      if (
+        (result.action === "update" || result.action === "delete") &&
+        data.warning
+      ) {
+        setParseError(data.warning);
+        setMode("manual");
+        return;
+      }
 
-          if (result.action === "query") {
-            const askRes = await fetch("/api/ask", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ transcript: text, ...aiContext() }),
-            });
-            const askData = (await askRes.json().catch(() => ({}))) as {
-              query?: {
-                headline: string;
-                spoken: string;
-                rows: Transaction[];
-                kind: "sum" | "list" | "biggest";
-              };
-              error?: string;
-            };
-            if (!askRes.ok || askData.error) {
-              throw new Error(askData.error ?? `HTTP ${askRes.status}`);
-            }
-            if (!askData.query) {
-              throw new Error("Empty response from /api/ask");
-            }
-            setAnswer({
-              headline: askData.query.headline,
-              spoken: askData.query.spoken,
-              rows: askData.query.rows ?? [],
-              kind: askData.query.kind,
-            });
-            setMode("answer");
-            haptic("success");
-            if (askData.query.spoken) synth.speak(askData.query.spoken);
-            return;
-          }
-
-          if (result.action === "update" && data.transaction) {
-            speech.stop();
-            onUpdated?.(data.transaction);
-            onClose();
-            return;
-          }
-          if (result.action === "delete" && data.deletedId) {
-            speech.stop();
-            onDeleted?.(data.deletedId);
-            onClose();
-            return;
-          }
-          if (
-            (result.action === "update" || result.action === "delete") &&
-            data.warning
-          ) {
-            setParseError(data.warning);
-            setMode("manual");
-            return;
-          }
-
-          const draft = data.draft;
-          if (draft) {
-            setConfirmedAmount(draft.amount);
-            setAmount(draft.amount);
-            setMerchant(draft.merchant);
-            if (draft.categoryId) setCategoryId(draft.categoryId);
-            if (draft.direction) setDirection(draft.direction);
-          } else {
-            if (typeof result.amount === "number" && result.amount > 0) {
-              setConfirmedAmount(result.amount);
-              setAmount(result.amount);
-            }
-            if (result.merchant) setMerchant(result.merchant);
-            if (result.category) {
-              const cat = categories.find(
-                (c) => c.name.toLowerCase() === result.category!.toLowerCase(),
-              );
-              if (cat) setCategoryId(cat.id);
-            }
-          }
-
-          if (
-            result.confidence < 0.3 ||
-            result.amount == null ||
-            !result.merchant
-          ) {
-            haptic("warning");
-            setParseError(
-              data.warning ??
-                "Couldn't parse that confidently. Please confirm below.",
-            );
-            setMode("manual");
-          } else if (result.confidence >= 0.7) {
-            speech.stop();
-            if (data.transaction) {
-              onCreated?.(data.transaction);
-            } else if (data.draft) {
-              saveFromDraft(data.draft);
-            }
-            onClose();
-          } else {
-            setMode("confirm");
-          }
-        } catch (e) {
-          haptic("error");
-          setParseError(e instanceof Error ? e.message : "Parse failed");
-          setMode("manual");
+      const draft = data.draft;
+      if (draft) {
+        setConfirmedAmount(draft.amount);
+        setAmount(draft.amount);
+        setMerchant(draft.merchant);
+        if (draft.categoryId) setCategoryId(draft.categoryId);
+        if (draft.direction) setDirection(draft.direction);
+      } else {
+        if (typeof result.amount === "number" && result.amount > 0) {
+          setConfirmedAmount(result.amount);
+          setAmount(result.amount);
         }
-      },
+        if (result.merchant) setMerchant(result.merchant);
+        if (result.category) {
+          const cat = categories.find(
+            (c) => c.name.toLowerCase() === result.category!.toLowerCase(),
+          );
+          if (cat) setCategoryId(cat.id);
+        }
+      }
+
+      if (!draft || result.confidence < 0.3) {
+        haptic("warning");
+        setParseError(
+          data.warning ?? `I heard “${text}” but couldn't pin it down. Check below.`,
+        );
+        setMode("manual");
+      } else if (result.confidence >= 0.7) {
+        saveFromDraft(draft);
+        onClose();
+      } else {
+        setMode("confirm");
+      }
+    };
+
+    const speech = useSpeech({
+      onAudio: (audio, filename) => handleVoice(audio, filename),
     });
 
+    const listen = () => {
+      synth.cancel();
+      speech.reset();
+      setMode("listening");
+      speech.start();
+    };
+
     useImperativeHandle(ref, () => ({
-      start: () => {
-        speech.reset();
-        speech.start();
-        setMode("listening");
-      },
-      stop: () => {
-        speech.stop();
-      },
+      start: listen,
+      stop: () => speech.cancel(),
     }));
 
     // Reset state when the sheet opens
@@ -315,7 +230,7 @@ export const VoiceSheet = forwardRef<VoiceSheetHandle, VoiceSheetProps>(
         date: "Today, just now",
         categoryName: cat?.name ?? null,
       };
-      speech.stop();
+      speech.cancel();
       onSave(expense);
     };
 
@@ -350,7 +265,7 @@ export const VoiceSheet = forwardRef<VoiceSheetHandle, VoiceSheetProps>(
         date: "Today, just now",
         categoryName: cat?.name ?? null,
       };
-      speech.stop();
+      speech.cancel();
       onSave(expense);
     };
 
@@ -358,7 +273,7 @@ export const VoiceSheet = forwardRef<VoiceSheetHandle, VoiceSheetProps>(
       <BottomSheet
         open={open}
         onClose={() => {
-          speech.stop();
+          speech.cancel();
           onClose();
         }}
         title={
@@ -366,38 +281,27 @@ export const VoiceSheet = forwardRef<VoiceSheetHandle, VoiceSheetProps>(
             ? "Add a memory"
             : mode === "confirm"
               ? "Did I get this right?"
-              : mode === "parsing"
-                ? "Thinking…"
-                : mode === "answer"
+              : mode === "answer"
                   ? "Here's what I found"
                   : undefined
         }
         subtitle={
-          mode === "manual" || mode === "parsing" || mode === "answer"
+          mode === "manual" || mode === "answer"
             ? undefined
             : "Quick capture"
         }
       >
         <AnimatePresence mode="wait">
           {mode === "listening" ? (
-            <ListeningState
+            <LiveListening
               key="listening"
-              transcript={speech.transcript}
-              supported={speech.supported}
-              listening={speech.listening}
-              error={speech.error}
+              speech={speech}
               onSkip={() => {
-                speech.stop();
+                speech.cancel();
                 setMode("manual");
               }}
-              onRetry={() => {
-                speech.reset();
-                speech.start();
-                setMode("listening");
-              }}
+              onRetry={listen}
             />
-          ) : mode === "parsing" ? (
-            <ParsingState key="parsing" transcript={transcript} />
           ) : mode === "answer" ? (
             <AnswerState
               key="answer"
@@ -407,9 +311,7 @@ export const VoiceSheet = forwardRef<VoiceSheetHandle, VoiceSheetProps>(
               onReplay={() => answer && synth.speak(answer.spoken)}
               onAskAgain={() => {
                 setAnswer(null);
-                setMode("listening");
-                speech.reset();
-                speech.start();
+                listen();
               }}
               onClose={onClose}
             />
@@ -454,104 +356,6 @@ export const VoiceSheet = forwardRef<VoiceSheetHandle, VoiceSheetProps>(
   },
 );
 
-function ListeningState({
-  transcript,
-  supported,
-  listening,
-  error,
-  onSkip,
-  onRetry,
-}: {
-  transcript: string;
-  supported: boolean;
-  listening: boolean;
-  error: string | null;
-  onSkip: () => void;
-  onRetry: () => void;
-}) {
-  return (
-    <motion.div
-      className="onboarding-listening"
-      initial={{ opacity: 0, y: 8 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: -8 }}
-      transition={{ duration: 0.24 }}
-    >
-      <BulbulOrb state="listening" size={172} />
-      {transcript ? (
-        <p className="mt-1 text-base font-medium text-foreground">
-          “{normalizeTranscript(transcript)}”
-        </p>
-      ) : (
-        <div className="flex items-center gap-2.5">
-          {listening && (
-            <span className="bulbul-wave-bars" aria-hidden="true">
-              <span />
-              <span />
-              <span />
-              <span />
-              <span />
-            </span>
-          )}
-          <p className="font-medium">Echo is listening</p>
-        </div>
-      )}
-      {supported ? (
-        <p className="text-sm text-muted-foreground">
-          {listening
-            ? "Speak — I'll stop when you pause."
-            : transcript
-              ? "Hold to add more, or wait…"
-              : "Try “Spent 150 on lunch.”"}
-        </p>
-      ) : (
-        <p className="text-sm text-muted-foreground">
-          Voice isn&apos;t supported in this browser.
-        </p>
-      )}
-      {error && <p className="mt-2 text-xs text-orange">{error}</p>}
-      <div className="mt-4 flex gap-2">
-        <button
-          type="button"
-          className="secondary-button !w-auto px-4"
-          onClick={onSkip}
-        >
-          <Plus size={16} /> Add manually
-        </button>
-        {supported && (
-          <button
-            type="button"
-            className="secondary-button !w-auto px-4"
-            onClick={onRetry}
-          >
-            <Mic size={16} /> Try again
-          </button>
-        )}
-      </div>
-    </motion.div>
-  );
-}
-
-function ParsingState({ transcript }: { transcript: string }) {
-  return (
-    <motion.div
-      className="onboarding-listening"
-      initial={{ opacity: 0, y: 8 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: -8 }}
-      transition={{ duration: 0.24 }}
-    >
-      <BulbulOrb state="thinking" size={164} />
-      {transcript && (
-        <p className="mt-1 text-sm text-muted-foreground">
-          “{normalizeTranscript(transcript)}”
-        </p>
-      )}
-      <p className="font-medium">Echo is parsing…</p>
-    </motion.div>
-  );
-}
-
 function AnswerState({
   answer,
   speaking,
@@ -577,7 +381,7 @@ function AnswerState({
       transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
     >
       <div className="flex items-center gap-3">
-        <div className="merchant-icon bg-emerald-soft text-emerald">
+        <div className="merchant-icon bg-surface-2 text-muted-foreground">
           <Volume2 size={18} />
         </div>
         <div>
@@ -593,26 +397,17 @@ function AnswerState({
       </div>
 
       {answer.rows.length > 0 && (
-        <ul className="mt-4 flex max-h-72 flex-col gap-1 overflow-y-auto">
+        <ul className="mt-4 flex max-h-72 flex-col overflow-y-auto border-t border-border">
           {answer.rows.map((row) => (
             <li
               key={row.id}
-              className="flex items-center justify-between rounded-lg border border-border/60 bg-surface-2/60 px-3 py-2 text-sm"
+              className="flex items-center justify-between gap-3 border-b border-border py-2.5 text-sm"
             >
-              <div className="flex min-w-0 items-center gap-2">
-                <span
-                  className="grid size-6 shrink-0 place-items-center rounded-md text-xs font-medium"
-                  style={{
-                    backgroundColor: "var(--surface-3, rgba(0,0,0,0.04))",
-                  }}
-                >
-                  {row.icon === "CircleDollarSign" ? (
-                    <CircleDollarSign size={14} />
-                  ) : (
-                    row.icon
-                  )}
+              <div className="flex min-w-0 items-center gap-2.5">
+                <span className="grid w-4 shrink-0 place-items-center text-muted-foreground">
+                  <TxGlyph icon={row.icon} size={14} />
                 </span>
-                <span className="truncate font-medium">{row.merchantRaw}</span>
+                <span className="truncate">{row.merchantRaw}</span>
               </div>
               <div className="flex shrink-0 items-center gap-3">
                 <span className="text-xs text-muted-foreground">
@@ -650,11 +445,11 @@ function AnswerState({
         </motion.button>
         <motion.button
           type="button"
-          className="primary-button ml-auto"
+          className="primary-button ml-auto !w-auto px-6"
           onClick={onClose}
-          whileTap={{ scale: 0.99 }}
+          whileTap={{ scale: 0.98 }}
         >
-          Done <Check size={17} />
+          Done
         </motion.button>
       </div>
     </motion.div>

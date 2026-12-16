@@ -12,6 +12,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { NAV_PILL } from "@/lib/motion";
 import { haptic } from "@/lib/native/haptics";
+import { Logo } from "@/components/shared";
 
 const ITEMS = [
   { id: "home", path: "/", label: "Home", icon: Home },
@@ -53,11 +54,57 @@ export function BottomNav({ onVoice }: { onVoice: () => void }) {
   };
 
   return (
-    <nav className="bottom-nav" aria-label="Primary">
-      {ITEMS.slice(0, 2).map(renderItem)}
-      <VoiceButton onVoice={onVoice} />
-      {ITEMS.slice(2).map(renderItem)}
-    </nav>
+    <>
+      {/* Phones and tablets: bottom bar. Desktop: sidebar (CSS picks). */}
+      <nav className="bottom-nav" aria-label="Primary">
+        {ITEMS.slice(0, 2).map(renderItem)}
+        <VoiceButton onVoice={onVoice} />
+        {ITEMS.slice(2).map(renderItem)}
+      </nav>
+      <aside className="side-nav" aria-label="Primary">
+        <Link href="/" className="side-brand">
+          <Logo />
+        </Link>
+        <div className="flex flex-col gap-1">
+          {ITEMS.map((item) => {
+            const active = isActive(item.path);
+            return (
+              <Link
+                key={item.id}
+                href={item.path}
+                aria-current={active ? "page" : undefined}
+                className={`side-item ${active ? "active" : ""}`}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="side-pill"
+                    className="side-pill"
+                    transition={NAV_PILL}
+                  />
+                )}
+                <item.icon size={18} strokeWidth={active ? 2.3 : 2} />
+                <span>{item.label}</span>
+              </Link>
+            );
+          })}
+        </div>
+        <motion.button
+          type="button"
+          className="side-voice"
+          onClick={onVoice}
+          whileHover={{ y: -2 }}
+          whileTap={{ scale: 0.96 }}
+        >
+          <span className="side-voice-icon">
+            <Mic size={18} strokeWidth={2.4} />
+          </span>
+          <span className="flex flex-col items-start leading-tight">
+            <span className="text-sm font-semibold">Talk to Echo</span>
+            <span className="text-[11px] opacity-70">Spend, ask, edit</span>
+          </span>
+        </motion.button>
+      </aside>
+    </>
   );
 }
 

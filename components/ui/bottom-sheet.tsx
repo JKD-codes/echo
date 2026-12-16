@@ -124,7 +124,7 @@ export function BottomSheet({
             {(title || subtitle) && (
               <div className="mb-5 flex items-start justify-between">
                 <div>
-                  {subtitle && <p className="eyebrow text-emerald">{subtitle}</p>}
+                  {subtitle && <p className="eyebrow">{subtitle}</p>}
                   {title && (
                     <h2
                       id={titleId}

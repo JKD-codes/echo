@@ -20,6 +20,7 @@ import {
 import type { Transaction } from "@/lib/schema";
 import { STORE_EVENT, loadTransactions } from "@/lib/local-store";
 import { LocalStorageProvider } from "@/lib/storage-providers";
+import { seedDemoDataOnce } from "@/lib/demo-data";
 
 /** Fields the UI is allowed to edit. id / userId / source
  *  are intentionally excluded.
@@ -134,6 +135,7 @@ function useTransactionsState(): TransactionsState {
 
   // Every write to the store (from this tab or another) re-reads it.
   useEffect(() => {
+    seedDemoDataOnce();
     void refresh();
     const onChange = () => void refresh();
     window.addEventListener(STORE_EVENT, onChange);

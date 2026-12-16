@@ -22,7 +22,8 @@ export interface StrandsProps {
   rim?: number;
   energy?: number;
   listening?: boolean;
-  level?: number;
+  /** Live voice level 0..1: a number, or a function read every frame. */
+  level?: number | (() => number);
   interactive?: boolean;
   clickPulse?: boolean;
   intro?: boolean;

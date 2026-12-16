@@ -1,10 +1,17 @@
 "use client";
 
-import { ChevronRight, Lightbulb, Mic, Receipt } from "lucide-react";
+import {
+  ChevronRight,
+  Lightbulb,
+  Mic,
+  Receipt,
+  Sparkles,
+} from "lucide-react";
 import { motion } from "motion/react";
 import { type Transaction } from "@/lib/schema";
 import { Header } from "@/components/home/header";
 import { SummaryCard } from "@/components/home/summary-card";
+import { BulbulOrb } from "@/components/bulbul-orb";
 import {
   TransactionRow,
   TransactionRowSkeleton,
@@ -12,6 +19,12 @@ import {
 import { useApp } from "@/context/AppContext";
 import { useRouter } from "next/navigation";
 import { useTransactions } from "@/lib/use-transactions";
+
+const QUICK_PROMPTS = [
+  "Spent ₹250 on lunch",
+  "How much this month?",
+  "Uber ₹420",
+];
 
 export function HomeScreen() {
   const { setVoiceOpen, setEditing } = useApp();
@@ -29,56 +42,107 @@ export function HomeScreen() {
         screen="home"
         onVoice={() => setVoiceOpen(true)}
       />
-      <main className="flex flex-col gap-5 px-5 pb-28 echo-stagger">
-        <div>
-          <p className="eyebrow text-emerald">Your financial memory</p>
-          <h2 className="mt-2 text-2xl font-semibold tracking-tight">
-            Ask Echo <span className="text-gradient">where your money went.</span>
-          </h2>
-          <p className="mt-2 text-sm leading-6 text-muted-foreground">
-            The more you remember, the more useful your answers become.
-          </p>
-        </div>
-        <SummaryCard expenses={expenses} loading={loading} />
-        <div className="grid grid-cols-2 gap-3">
-          <motion.button
-            type="button"
-            className="quick-action"
-            onClick={() => setVoiceOpen(true)}
-            whileTap={{ scale: 0.97 }}
-            whileHover={{ y: -2 }}
-            transition={{ type: "spring", stiffness: 360, damping: 22 }}
+      <main className="flex flex-col gap-6 px-5 pb-32 md:px-8 echo-stagger">
+        <div className="grid grid-cols-1 gap-5 md:grid-cols-12 md:items-stretch">
+          {/* Interactive Sarvam Bulbul-inspired 3D Voice Studio */}
+          <motion.section
+            className="bulbul-studio-card flex flex-col items-center justify-between gap-4 p-6 text-center md:col-span-5"
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
           >
-            <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-emerald/15 text-emerald">
-              <Mic size={17} />
-            </span>
-            <span className="min-w-0">
-              <span className="block text-sm font-medium">
-                Remember by voice
-              </span>
-              <span className="mt-0.5 block text-xs text-muted-foreground">
-                Just talk naturally
-              </span>
-            </span>
-          </motion.button>
-          <motion.button
-            type="button"
-            className="quick-action"
-            onClick={() => router.push("/insights")}
-            whileTap={{ scale: 0.97 }}
-            whileHover={{ y: -2 }}
-            transition={{ type: "spring", stiffness: 360, damping: 22 }}
-          >
-            <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-violet-soft text-violet">
-              <Lightbulb size={17} />
-            </span>
-            <span className="min-w-0">
-              <span className="block text-sm font-medium">View insights</span>
-              <span className="mt-0.5 block text-xs text-muted-foreground">
-                See your patterns
-              </span>
-            </span>
-          </motion.button>
+            <div className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3 py-1 text-[11px] font-medium tracking-wide text-muted-foreground">
+              <span className="size-1.5 rounded-full bg-emerald shadow-[0_0_8px_var(--emerald)]" />
+              Acoustic Studio · Tap orb to speak
+            </div>
+
+            <div className="my-1 flex items-center justify-center">
+              <BulbulOrb
+                state="idle"
+                size={184}
+                onClick={() => setVoiceOpen(true)}
+                ariaLabel="Tap to speak with Echo"
+              />
+            </div>
+
+            <div className="w-full space-y-3">
+              <p className="text-xs text-muted-foreground">
+                Try saying a command
+              </p>
+              <div className="flex flex-wrap justify-center gap-2">
+                {QUICK_PROMPTS.map((prompt) => (
+                  <button
+                    key={prompt}
+                    type="button"
+                    className="prompt-chip"
+                    onClick={() => setVoiceOpen(true)}
+                  >
+                    <Sparkles size={11} className="text-orange" />
+                    <span>{prompt}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </motion.section>
+
+          {/* Headline + Summary + Quick Actions */}
+          <div className="flex flex-col justify-between gap-5 md:col-span-7">
+            <div>
+              <p className="eyebrow text-emerald">Your financial memory</p>
+              <h2 className="mt-2 text-2xl font-semibold tracking-tight sm:text-3xl">
+                Ask Echo{" "}
+                <span className="text-gradient">where your money went.</span>
+              </h2>
+              <p className="mt-2 max-w-xl text-sm leading-6 text-muted-foreground">
+                The more you remember, the more useful your answers become.
+              </p>
+            </div>
+
+            <SummaryCard expenses={expenses} loading={loading} />
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <motion.button
+                type="button"
+                className="quick-action"
+                onClick={() => setVoiceOpen(true)}
+                whileTap={{ scale: 0.97 }}
+                whileHover={{ y: -2 }}
+                transition={{ type: "spring", stiffness: 360, damping: 22 }}
+              >
+                <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-emerald/15 text-emerald">
+                  <Mic size={17} />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-sm font-medium">
+                    Remember by voice
+                  </span>
+                  <span className="mt-0.5 block text-xs text-muted-foreground">
+                    Just talk naturally
+                  </span>
+                </span>
+              </motion.button>
+              <motion.button
+                type="button"
+                className="quick-action"
+                onClick={() => router.push("/insights")}
+                whileTap={{ scale: 0.97 }}
+                whileHover={{ y: -2 }}
+                transition={{ type: "spring", stiffness: 360, damping: 22 }}
+              >
+                <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-violet-soft text-violet">
+                  <Lightbulb size={17} />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-sm font-medium">
+                    View insights
+                  </span>
+                  <span className="mt-0.5 block text-xs text-muted-foreground">
+                    See your patterns
+                  </span>
+                </span>
+              </motion.button>
+            </div>
+          </div>
         </div>
 
         {empty ? (

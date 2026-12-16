@@ -5,11 +5,18 @@ import { useApp } from "@/context/AppContext";
 import { useEffect, useState } from "react";
 import { motion } from "motion/react";
 import { Shield, Palette, Lock, Vibrate } from "lucide-react";
-import { haptic, hapticsEnabled, setHapticsEnabled } from "@/lib/native/haptics";
+import {
+  haptic,
+  hapticsEnabled,
+  setHapticsEnabled,
+} from "@/lib/native/haptics";
+import { Segmented } from "@/components/ui/segmented";
+import { useTheme, type ThemeMode } from "@/lib/theme";
 
 export default function SettingsPage() {
   const { setVoiceOpen } = useApp();
   const [haptics, setHaptics] = useState(true);
+  const theme = useTheme();
   useEffect(() => setHaptics(hapticsEnabled()), []);
 
   const toggleHaptics = () => {
@@ -21,10 +28,7 @@ export default function SettingsPage() {
 
   return (
     <>
-      <Header
-        screen="settings"
-        onVoice={() => setVoiceOpen(true)}
-      />
+      <Header screen="settings" onVoice={() => setVoiceOpen(true)} />
       <main className="flex flex-col gap-5 px-5 pb-28">
         <div className="panel !p-2">
           <h3 className="px-3 py-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
@@ -37,9 +41,22 @@ export default function SettingsPage() {
             <span className="min-w-0 flex-1 text-left">
               <span className="block text-sm font-medium">Theme</span>
               <span className="mt-1 block text-xs text-muted-foreground">
-                Currently: Dark Mode
+                System follows your device setting
               </span>
             </span>
+          </div>
+          <div className="px-3 pb-3">
+            <Segmented<ThemeMode>
+              ariaLabel="theme"
+              value={theme.mode}
+              onChange={theme.setMode}
+              options={[
+                { value: "system", label: "System" },
+                { value: "light", label: "Light" },
+                { value: "dark", label: "Dark" },
+              ]}
+              size="sm"
+            />
           </div>
         </div>
         <div className="panel !p-2">

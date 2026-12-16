@@ -1,4 +1,4 @@
-import { Geist, Geist_Mono } from "next/font/google";
+import { Plus_Jakarta_Sans, Instrument_Serif, Geist_Mono } from "next/font/google";
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import { AppContextProvider } from "@/context/AppContext";
@@ -6,7 +6,17 @@ import { OnboardingWrapper } from "@/components/onboarding-wrapper";
 import { AppShell } from "@/components/echo-shell";
 import { TransactionsProvider } from "@/lib/use-transactions";
 
-const geist = Geist({ subsets: ["latin"], variable: "--font-geist" });
+const jakarta = Plus_Jakarta_Sans({
+  subsets: ["latin"],
+  variable: "--font-jakarta",
+  weight: ["400", "500", "600", "700"],
+});
+const instrumentSerif = Instrument_Serif({
+  subsets: ["latin"],
+  variable: "--font-serif",
+  weight: "400",
+  style: ["normal", "italic"],
+});
 const geistMono = Geist_Mono({
   subsets: ["latin"],
   variable: "--font-geist-mono",
@@ -36,9 +46,8 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  // Echo only ships a dark theme, so the browser chrome always matches it.
-  colorScheme: "dark",
-  themeColor: "#0b1120",
+  colorScheme: "light",
+  themeColor: "#f7f6f2",
 };
 
 export default function RootLayout({
@@ -50,7 +59,9 @@ export default function RootLayout({
     // The Android app's WebView adds safe-area CSS variables to <html>
     // before React hydrates.
     <html lang="en" className="bg-background" suppressHydrationWarning>
-      <body className={`${geist.variable} ${geistMono.variable} antialiased`}>
+      <body
+        className={`${jakarta.variable} ${instrumentSerif.variable} ${geistMono.variable} antialiased`}
+      >
         <AppContextProvider>
           <TransactionsProvider>
             <OnboardingWrapper>

@@ -1,20 +1,11 @@
 "use client";
 
 import { motion } from "motion/react";
-import { CircleDollarSign } from "lucide-react";
+import { CircleDollarSign, icons, type LucideIcon } from "lucide-react";
 import { type Transaction } from "@/lib/schema";
 import { money } from "@/lib/fmt";
 import { EASE_OUT } from "@/lib/motion";
 
-const toneClasses = {
-  violet: "bg-violet-soft text-violet",
-  orange: "bg-orange-soft text-orange",
-  blue: "bg-blue-soft text-blue",
-  green: "bg-green-soft text-green",
-  pink: "bg-pink-soft text-pink",
-  red: "bg-red-soft text-red",
-  neutral: "bg-surface-3 text-muted-foreground",
-} as const;
 
 /** Rows past this index enter together, so long lists don't trickle in. */
 const MAX_STAGGER = 8;
@@ -66,20 +57,14 @@ export function TransactionRow({
           : undefined
       }
     >
-      <div className={`merchant-icon shrink-0 ${toneClasses[item.tone]}`}>
-        {item.icon === "CircleDollarSign" ? (
-          <CircleDollarSign size={16} />
-        ) : (
-          item.icon
-        )}
+      <div className="merchant-icon shrink-0 bg-surface-2 text-muted-foreground">
+        <TxGlyph icon={item.icon} />
       </div>
       <div className="min-w-0 flex-1">
-        <p className="flex min-w-0 items-center gap-1.5 text-sm font-medium">
+        <p className="flex min-w-0 items-center gap-1.5 text-sm">
           <span className="truncate">{item.merchantRaw}</span>
           {income ? (
-            <span className="shrink-0 rounded-full bg-emerald/15 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-emerald">
-              Income
-            </span>
+            <span className="shrink-0 text-xs text-emerald">Income</span>
           ) : null}
         </p>
         <p className="mt-0.5 truncate text-xs text-muted-foreground">
@@ -87,7 +72,7 @@ export function TransactionRow({
         </p>
       </div>
       <p
-        className={`shrink-0 text-sm font-semibold tabular-nums ${
+        className={`shrink-0 text-sm font-medium tabular-nums ${
           income ? "text-emerald" : ""
         }`}
       >
@@ -114,4 +99,11 @@ export function TransactionRowSkeleton({ count = 4 }: { count?: number }) {
       ))}
     </div>
   );
+}
+
+/** A transaction's icon: a Lucide icon by name, or a letter. */
+export function TxGlyph({ icon, size = 16 }: { icon: string; size?: number }) {
+  if (icon === "CircleDollarSign") return <CircleDollarSign size={size} />;
+  const Icon = (icons as Record<string, LucideIcon | undefined>)[icon];
+  return Icon && icon.length > 1 ? <Icon size={size} /> : <>{icon}</>;
 }

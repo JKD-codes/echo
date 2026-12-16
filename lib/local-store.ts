@@ -9,6 +9,7 @@
  */
 
 import { formatDate } from "@/lib/fmt";
+import { isIconName } from "@/lib/icon-vocab";
 import type { DbCategory, Transaction } from "@/lib/schema";
 
 const TX_KEY = "echo-transactions-v2";
@@ -89,7 +90,8 @@ export function decorate(tx: Transaction, categories: DbCategory[]): Transaction
   return {
     ...tx,
     merchantRaw: merchant,
-    icon: (cat?.icon ?? merchant).charAt(0).toUpperCase(),
+    // A category's Lucide icon name, else the merchant's initial.
+    icon: cat?.icon && isIconName(cat.icon) ? cat.icon : merchant.charAt(0).toUpperCase(),
     tone: cat?.tone ?? "neutral",
     date: formatDate(tx.transactedAt),
     categoryName: cat?.name ?? null,

@@ -5,6 +5,7 @@ import { AppContextProvider } from "@/context/AppContext";
 import { OnboardingWrapper } from "@/components/onboarding-wrapper";
 import { AppShell } from "@/components/echo-shell";
 import { TransactionsProvider } from "@/lib/use-transactions";
+import { THEME_SCRIPT } from "@/lib/theme";
 
 const jakarta = Plus_Jakarta_Sans({
   subsets: ["latin"],
@@ -27,27 +28,17 @@ export const metadata: Metadata = {
   description:
     "A calm, intelligent space for understanding your everyday spending.",
   icons: {
-    icon: [
-      {
-        url: "/icon-light-32x32.png",
-        media: "(prefers-color-scheme: light)",
-      },
-      {
-        url: "/icon-dark-32x32.png",
-        media: "(prefers-color-scheme: dark)",
-      },
-      {
-        url: "/icon.svg",
-        type: "image/svg+xml",
-      },
-    ],
+    icon: [{ url: "/icon.svg", type: "image/svg+xml" }],
     apple: "/apple-icon.png",
   },
 };
 
 export const viewport: Viewport = {
-  colorScheme: "light",
-  themeColor: "#f7f6f2",
+  colorScheme: "light dark",
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#f7f6f2" },
+    { media: "(prefers-color-scheme: dark)", color: "#06070f" },
+  ],
 };
 
 export default function RootLayout({
@@ -59,6 +50,10 @@ export default function RootLayout({
     // The Android app's WebView adds safe-area CSS variables to <html>
     // before React hydrates.
     <html lang="en" className="bg-background" suppressHydrationWarning>
+      <head>
+        {/* Sets the theme class before first paint (see lib/theme.ts). */}
+        <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
+      </head>
       <body
         className={`${jakarta.variable} ${instrumentSerif.variable} ${geistMono.variable} antialiased`}
       >

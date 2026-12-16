@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { ArrowUpRight, Check, Mic, Plus, Sparkles } from "lucide-react";
+import { ArrowUpRight, Check, Plus, Sparkles } from "lucide-react";
 import { Logo } from "@/components/shared";
 import { BulbulOrb } from "@/components/bulbul-orb";
 import { Field } from "@/components/ui/field";
@@ -10,6 +10,8 @@ import { Segmented } from "@/components/ui/segmented";
 import { money, normalizeTranscript } from "@/lib/fmt";
 import { toUiCategory, useCategories } from "@/lib/use-categories";
 import { useSpeech } from "@/lib/use-speech";
+import { transcribe } from "@/lib/voice-api";
+import { LiveListening } from "@/components/voice/live-listening";
 import type { ParseResult } from "@/lib/parse";
 import type { Transaction, UserInfo } from "@/lib/schema";
 
@@ -61,9 +63,20 @@ export function Onboarding({ onComplete }: OnboardingProps) {
   const advanceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const speech = useSpeech({
-    onFinal: async (text) => {
+    onAudio: async (audio, filename) => {
+      let text = "";
+      try {
+        text = await transcribe(audio, filename);
+      } catch (e) {
+        speech.done(e instanceof Error ? e.message : "Transcription failed");
+        return;
+      }
+      if (!text) {
+        speech.done("I couldn't make that out. Try again, a little closer to the mic.");
+        return;
+      }
+      speech.done();
       setTranscript(text);
-      if (!text) return;
       setMode("parsing");
       try {
         const res = await fetch("/api/parse-transcript", {
@@ -117,7 +130,7 @@ export function Onboarding({ onComplete }: OnboardingProps) {
       speech.start();
     }
     return () => {
-      speech.stop();
+      speech.cancel();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [step]);
@@ -172,7 +185,7 @@ export function Onboarding({ onComplete }: OnboardingProps) {
     const finalAmount = amountValue > 0 ? amountValue : confirmedAmount;
     const finalMerchant =
       merchantValue || (direction === "income" ? "Income" : "Lunch");
-    speech.stop();
+    speech.cancel();
     setStep("remembered");
     if (advanceTimer.current) clearTimeout(advanceTimer.current);
     advanceTimer.current = setTimeout(() => setStep("name"), 1100);
@@ -183,7 +196,7 @@ export function Onboarding({ onComplete }: OnboardingProps) {
 
   const handleFinish = () => {
     if (advanceTimer.current) clearTimeout(advanceTimer.current);
-    speech.stop();
+    speech.cancel();
     finishOnboarding();
   };
 
@@ -247,26 +260,25 @@ export function Onboarding({ onComplete }: OnboardingProps) {
             </p>
             <AnimatePresence mode="wait">
               {mode === "listening" && (
-                <ListeningPanel
+                <LiveListening
                   key="listening"
-                  transcript={speech.transcript}
-                  supported={speech.supported}
-                  listening={speech.listening}
-                  error={speech.error}
+                  speech={speech}
+                  size={164}
                   onSkip={() => {
-                    speech.stop();
+                    speech.cancel();
                     setMode("manual");
                   }}
                   onRetry={() => {
                     speech.reset();
                     setMode("listening");
+                    speech.start();
                   }}
                 />
               )}
               {mode === "parsing" && (
                 <ParsingPanel
                   key="parsing"
-                  transcript={transcript || speech.transcript}
+                  transcript={transcript}
                 />
               )}
               {mode === "confirm" && (
@@ -478,73 +490,6 @@ export function Onboarding({ onComplete }: OnboardingProps) {
         <span>Private by default. Saved on this device.</span>
       </div>
     </div>
-  );
-}
-
-function ListeningPanel({
-  transcript,
-  supported,
-  listening,
-  error,
-  onSkip,
-  onRetry,
-}: {
-  transcript: string;
-  supported: boolean;
-  listening: boolean;
-  error: string | null;
-  onSkip: () => void;
-  onRetry: () => void;
-}) {
-  return (
-    <motion.div
-      className="onboarding-listening"
-      initial={{ opacity: 0, y: 6 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: -6 }}
-      transition={{ duration: 0.24 }}
-    >
-      <BulbulOrb state="listening" size={164} />
-      {transcript ? (
-        <p className="mt-1 text-base font-medium text-foreground">
-          “{normalizeTranscript(transcript)}”
-        </p>
-      ) : (
-        <p className="font-medium">Echo is listening</p>
-      )}
-      {supported ? (
-        <p className="text-sm text-muted-foreground">
-          {listening
-            ? "Speak — I'll stop when you pause."
-            : transcript
-              ? "Hold to add more, or wait…"
-              : "Try “Spent 150 on lunch.”"}
-        </p>
-      ) : (
-        <p className="text-sm text-muted-foreground">
-          Voice isn&apos;t supported in this browser.
-        </p>
-      )}
-      {error && <p className="mt-2 text-xs text-orange">Speech: {error}</p>}
-      <div className="mt-4 flex gap-2">
-        <button
-          type="button"
-          className="secondary-button !w-auto px-4"
-          onClick={onSkip}
-        >
-          <Plus size={16} /> Add manually
-        </button>
-        {supported && (
-          <button
-            type="button"
-            className="secondary-button !w-auto px-4"
-            onClick={onRetry}
-          >
-            <Mic size={16} /> Try again
-          </button>
-        )}
-      </div>
-    </motion.div>
   );
 }
 

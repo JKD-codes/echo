@@ -3,9 +3,10 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { motion } from "motion/react";
-import { Bell, ChevronLeft, Mic } from "lucide-react";
+import { Bell, ChevronLeft, Mic, Moon, Sun } from "lucide-react";
+import { useTheme } from "@/lib/theme";
 import { type Screen } from "@/lib/schema";
-import { greeting, todayEyebrow } from "@/lib/fmt";
+import { todayEyebrow } from "@/lib/fmt";
 import { Avatar } from "@/components/shared";
 import { useApp } from "@/context/AppContext";
 
@@ -15,7 +16,7 @@ interface HeaderProps {
 }
 
 const TITLES: Record<Screen, (name: string) => string> = {
-  home: (name) => greeting(name),
+  home: () => "Home",
   activity: () => "Activity",
   insights: () => "Your insights",
   profile: () => "Profile",
@@ -37,12 +38,13 @@ const SUB_SCREENS = new Set<Screen>([
   "terms",
 ]);
 
-const SPRING = { type: "spring", stiffness: 400, damping: 22 } as const;
+const SPRING = { duration: 0.15, ease: [0.16, 1, 0.3, 1] } as const;
 
 export function Header({ screen, onVoice }: HeaderProps) {
   const router = useRouter();
   const { user } = useApp();
   const scrolled = useScrolled();
+  const { theme, toggle } = useTheme();
   const name = user.name || "friend";
   const isSub = SUB_SCREENS.has(screen);
 
@@ -72,7 +74,7 @@ export function Header({ screen, onVoice }: HeaderProps) {
             <p className="text-sm text-muted-foreground">
               {screen === "home" ? todayEyebrow() : isSub ? "Profile" : "Echo"}
             </p>
-            <h1 className="mt-1 text-2xl font-semibold leading-tight tracking-tight text-balance">
+            <h1 className="mt-1 text-2xl font-medium leading-tight tracking-tight text-balance">
               {TITLES[screen](name)}
             </h1>
           </div>
@@ -80,11 +82,10 @@ export function Header({ screen, onVoice }: HeaderProps) {
         <div className="flex shrink-0 items-center gap-2.5">
           <motion.button
             type="button"
-            className="icon-button"
+            className="icon-button max-md:!hidden"
             aria-label="Voice capture"
             onClick={onVoice}
-            whileTap={{ scale: 0.92 }}
-            whileHover={{ y: -1 }}
+            whileTap={{ scale: 0.95 }}
             transition={SPRING}
           >
             <Mic size={18} />
@@ -92,14 +93,21 @@ export function Header({ screen, onVoice }: HeaderProps) {
           <motion.button
             type="button"
             className="icon-button"
+            aria-label={
+              theme === "dark" ? "Switch to light mode" : "Switch to dark mode"
+            }
+            onClick={toggle}
+            whileTap={{ scale: 0.95 }}
+            transition={SPRING}
+          >
+            {theme === "dark" ? <Sun size={18} /> : <Moon size={18} />}
+          </motion.button>
+          <motion.button
+            type="button"
+            className="icon-button"
             aria-label="Notifications"
             onClick={() => router.push("/profile/notifications")}
             whileTap={{ scale: 0.92 }}
-            whileHover={{
-              y: -1,
-              rotate: [0, -14, 10, -6, 0],
-              transition: { duration: 0.5 },
-            }}
             transition={SPRING}
           >
             <Bell size={18} />

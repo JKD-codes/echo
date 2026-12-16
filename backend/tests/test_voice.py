@@ -161,3 +161,63 @@ def test_a_future_date_from_the_model_becomes_now(client, parse):
 def test_a_past_date_from_the_model_is_kept(client, parse):
     parse.return_value = intent(amount=150, merchant="Chaayos", transactedAt="2026-12-01T10:00:00.000Z")
     assert post_intent(client).json()["draft"]["transactedAt"] == "2026-12-01T10:00:00.000Z"
+
+
+# ---------------------------------------------------------------------------
+# /api/voice: audio in, one parse, action or answer out
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def heard(monkeypatch):
+    from app.routes import voice
+
+    mock = MagicMock(return_value="spent 150 on zomato")
+    monkeypatch.setattr(voice, "speech_to_text", mock)
+    return mock
+
+
+def post_voice(client, transactions=(), categories=(FOOD, OTHER)):
+    import json
+
+    return client.post(
+        "/api/voice",
+        files={"file": ("capture.webm", b"audio-bytes", "audio/webm")},
+        data={
+            "language": "en",
+            "context": json.dumps(
+                {"transactions": list(transactions), "categories": list(categories)}
+            ),
+        },
+    )
+
+
+def test_voice_transcribes_and_returns_a_draft(client, parse, heard):
+    parse.return_value = intent(amount=150, merchant="Zomato", category="Food & Drink")
+    body = post_voice(client).json()
+    assert body["transcript"] == "spent 150 on zomato"
+    assert body["draft"]["categoryId"] == "cat-food"
+    parse.assert_called_once()
+
+
+def test_voice_answers_a_question_with_a_single_parse(client, parse, heard):
+    heard.return_value = "how much this week"
+    parse.return_value = intent(action="query", queryKind="sum", queryRange="this_week")
+    body = post_voice(client, [tx("a", 100, "Cafe", category="cat-food")]).json()
+    assert body["query"]["kind"] == "sum"
+    parse.assert_called_once()
+
+
+def test_voice_with_nothing_heard_skips_the_parser(client, parse, heard):
+    heard.return_value = "  "
+    assert post_voice(client).json() == {"transcript": ""}
+    parse.assert_not_called()
+
+
+def test_voice_rejects_bad_context(client, parse, heard):
+    res = client.post(
+        "/api/voice",
+        files={"file": ("capture.webm", b"audio", "audio/webm")},
+        data={"context": "{not json"},
+    )
+    assert res.status_code == 400

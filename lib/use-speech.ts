@@ -1,209 +1,165 @@
 /**
  * @file use-speech.ts
- * @description Custom hook for managing voice capture, Voice Activity Detection (VAD),
- * and audio transcription integration. Handles the lifecycle of MediaRecorder
- * and audio analysis for automatic stop-on-silence.
+ * @description Voice capture with adaptive end-of-speech detection.
+ *
+ * MediaRecorder captures the audio; a Web Audio analyser watches its level.
+ * The first moments of each capture measure the room's noise floor, and
+ * speech is anything clearly above it, so a quiet mic still triggers and a
+ * noisy room still ends. Recording stops:
+ *   - a short pause after you finish speaking (`silenceMs`),
+ *   - when `stop()` is called (tap to finish: uploads at once),
+ *   - after `noSpeechMs` with no speech at all (nothing is uploaded),
+ *   - at `maxMs`.
+ * The finished clip goes to `onAudio`, which uploads it.
  */
 
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
+export type SpeechPhase = "idle" | "listening" | "processing";
+
 interface UseSpeechOptions {
-  /** Callback triggered when transcription is finalized. */
-  onFinal?: (transcript: string) => void;
-  /** Callback triggered during interim transcription updates. */
-  onInterim?: (transcript: string) => void;
-  /** BCP-47 language code (e.g., 'en', 'hi'). Defaults to 'en'. */
-  lang?: string;
-  /** Time in ms of near-silence before recording automatically stops. */
+  /** Receives the recorded clip once capture ends with speech in it. */
+  onAudio?: (audio: Blob, filename: string) => void | Promise<void>;
+  /** Called when capture ends without hearing anyone. */
+  onNoSpeech?: () => void;
+  /** Pause after speech that ends the capture. */
   silenceMs?: number;
-  /** Hard limit on recording duration in ms. */
+  /** How long to wait for speech to begin before giving up. */
+  noSpeechMs?: number;
+  /** Hard limit on one capture. */
   maxMs?: number;
 }
 
-/** State and actions provided by the useSpeech hook. */
 interface UseSpeechReturn {
-  /** True if the browser supports necessary MediaDevices and MediaRecorder APIs. */
   supported: boolean;
-  /** True if the microphone is currently active and recording. */
+  phase: SpeechPhase;
   listening: boolean;
-  /** The most recent transcript generated. */
-  transcript: string;
-  /** Error message if capture or transcription fails. */
+  /** True once the user's voice has been heard in this capture. */
+  heard: boolean;
   error: string | null;
-  /** Starts the recording and VAD process. */
+  /** The live input level, 0..1, smoothed. Read it in an animation frame. */
+  level: () => number;
+  /** Milliseconds since the capture started (0 when idle). */
+  elapsed: () => number;
   start: () => void;
-  /** Stops recording and triggers transcription. */
+  /** Ends the capture now and uploads what was said. */
   stop: () => void;
-  /** Resets state and clears transcripts. */
+  /** Ends the capture and throws the audio away. */
+  cancel: () => void;
+  /** Marks the upload finished (or failed) and returns to idle. */
+  done: (error?: string | null) => void;
   reset: () => void;
 }
 
-/**
- * Hook for high-fidelity voice capture with automatic silence detection.
- *
- * The hook uses a hybrid approach:
- * 1. MediaRecorder for audio blob capture.
- * 2. Web Audio API (AnalyserNode) for real-time RMS amplitude monitoring (VAD).
- *
- * @param options Configuration for transcription callbacks, language, and silence timeouts.
- * @returns A state object containing recording controls and transcription results.
- */
+/** Speech must sit this far above the noise floor (RMS units). */
+const MIN_THRESHOLD = 0.012;
+/** Speech this long, in total, counts as the user having spoken. */
+const MIN_SPEECH_MS = 140;
+/** Time spent measuring the room before deciding what speech is. */
+const CALIBRATE_MS = 220;
+/** The room is never assumed louder than this: someone who starts talking
+ *  the instant the mic opens must not be measured as background noise. */
+const MAX_FLOOR = 0.015;
+/** Speech threshold ceiling: normal speech always clears it. */
+const MAX_THRESHOLD = 0.045;
+
 export function useSpeech(options: UseSpeechOptions = {}): UseSpeechReturn {
   const {
-    onFinal,
-    onInterim,
-    lang = "en",
-    silenceMs = 1500,
-    maxMs = 30_000,
+    onAudio,
+    onNoSpeech,
+    silenceMs = 750,
+    noSpeechMs = 7000,
+    maxMs = 20_000,
   } = options;
 
   const [supported, setSupported] = useState(false);
-  const [listening, setListening] = useState(false);
-  const [transcript, setTranscript] = useState("");
+  const [phase, setPhase] = useState<SpeechPhase>("idle");
+  const [heard, setHeard] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
-  const audioCtxRef = useRef<AudioContext | null>(null);
-  const analyserRef = useRef<AnalyserNode | null>(null);
+  const ctxRef = useRef<AudioContext | null>(null);
   const rafRef = useRef<number | null>(null);
-  const silenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const maxTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const stoppedRef = useRef(false);
-  const startedAtRef = useRef<number>(0);
+  const startedAtRef = useRef(0);
+  const levelRef = useRef(0);
+  const heardRef = useRef(false);
+  /** Why the capture ended: decides whether the clip is uploaded. */
+  const endRef = useRef<"upload" | "discard" | "nospeech">("upload");
+  const phaseRef = useRef<SpeechPhase>("idle");
 
-  const onFinalRef = useRef(onFinal);
-  const onInterimRef = useRef(onInterim);
+  const onAudioRef = useRef(onAudio);
+  const onNoSpeechRef = useRef(onNoSpeech);
   useEffect(() => {
-    onFinalRef.current = onFinal;
-    onInterimRef.current = onInterim;
-  }, [onFinal, onInterim]);
+    onAudioRef.current = onAudio;
+    onNoSpeechRef.current = onNoSpeech;
+  }, [onAudio, onNoSpeech]);
+
+  const setPhaseBoth = (p: SpeechPhase) => {
+    phaseRef.current = p;
+    setPhase(p);
+  };
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    const ok =
-      !!navigator.mediaDevices?.getUserMedia &&
-      typeof window.MediaRecorder !== "undefined";
-    setSupported(ok);
+    setSupported(
+      typeof window !== "undefined" &&
+        !!navigator.mediaDevices?.getUserMedia &&
+        typeof window.MediaRecorder !== "undefined",
+    );
   }, []);
 
-  /** Cleans up the Web Audio VAD pipeline and cancels all active timers. */
-  const cleanupAnalyser = () => {
-    if (rafRef.current !== null) {
-      cancelAnimationFrame(rafRef.current);
+  const teardown = useCallback(() => {
+    if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+    rafRef.current = null;
+    if (maxTimerRef.current) clearTimeout(maxTimerRef.current);
+    maxTimerRef.current = null;
+    ctxRef.current?.close().catch(() => {});
+    ctxRef.current = null;
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
+    levelRef.current = 0;
+  }, []);
+
+  /** Stops the recorder; its onstop handler decides what happens next. */
+  const end = useCallback(
+    (why: "upload" | "discard" | "nospeech") => {
+      const rec = recRef.current;
+      endRef.current = why;
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
-    }
-    if (silenceTimerRef.current) {
-      clearTimeout(silenceTimerRef.current);
-      silenceTimerRef.current = null;
-    }
-    if (maxTimerRef.current) {
-      clearTimeout(maxTimerRef.current);
-      maxTimerRef.current = null;
-    }
-    if (audioCtxRef.current) {
-      audioCtxRef.current.close().catch(() => {
-        /* noop */
-      });
-      audioCtxRef.current = null;
-    }
-    analyserRef.current = null;
-  };
-
-  /** Stops all tracks of the active media stream. */
-  const stopStream = () => {
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop());
-      streamRef.current = null;
-    }
-  };
-
-  const finalize = useCallback(async () => {
-    const rec = mediaRecorderRef.current;
-    const chunks = chunksRef.current.slice();
-    chunksRef.current = [];
-    mediaRecorderRef.current = null;
-
-    if (!rec || chunks.length === 0) {
-      setListening(false);
-      return;
-    }
-
-    const mimeType = rec.mimeType || "audio/webm";
-    const ext = mimeType.includes("mp4")
-      ? "mp4"
-      : mimeType.includes("ogg")
-        ? "ogg"
-        : "webm";
-    const blob = new Blob(chunks, { type: mimeType });
-    const durationMs = Date.now() - startedAtRef.current;
-
-    setTranscript("");
-    setError(null);
-
-    const fd = new FormData();
-    fd.append("file", blob, `capture.${ext}`);
-    fd.append("language", lang.split("-")[0] ?? "en");
-
-    try {
-      const res = await fetch("/api/transcribe", {
-        method: "POST",
-        body: fd,
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        text?: string;
-        error?: string;
-      };
-      if (!res.ok) {
-        throw new Error(data.error ?? `HTTP ${res.status}`);
+      if (rec && rec.state !== "inactive") {
+        // Show the hand-off immediately; the last chunk lands in onstop.
+        if (why === "upload") setPhaseBoth("processing");
+        try {
+          rec.stop();
+          return;
+        } catch {
+          /* fall through */
+        }
       }
-      const text = (data.text ?? "").trim();
-      if (text) {
-        setTranscript(text);
-        onFinalRef.current?.(text);
-      } else if (durationMs < 600) {
-        setError("Didn't catch that. Try again.");
-        onFinalRef.current?.("");
-      }
-    } catch (e) {
-      const message =
-        e instanceof Error ? e.message : "Transcription failed";
-      setError(message);
-      onFinalRef.current?.("");
-    } finally {
-      setListening(false);
-    }
-  }, [lang]);
-
-  const stop = useCallback(() => {
-    const rec = mediaRecorderRef.current;
-    stoppedRef.current = true;
-    cleanupAnalyser();
-    stopStream();
-    if (rec && rec.state !== "inactive") {
-      try {
-        rec.stop();
-      } catch {
-        setListening(false);
-      }
-    } else {
-      setListening(false);
-    }
-  }, []);
+      teardown();
+      recRef.current = null;
+      if (phaseRef.current === "listening") setPhaseBoth("idle");
+    },
+    [teardown],
+  );
 
   const start = useCallback(async () => {
-    if (listening) return;
+    if (phaseRef.current === "listening") return;
     setError(null);
-    setTranscript("");
+    setHeard(false);
+    heardRef.current = false;
 
     if (!navigator.mediaDevices?.getUserMedia) {
       setError("Microphone access isn't supported in this browser.");
       return;
     }
 
+    setPhaseBoth("listening");
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({
@@ -216,152 +172,233 @@ export function useSpeech(options: UseSpeechOptions = {}): UseSpeechReturn {
       });
     } catch (e) {
       const err = e as { name?: string; message?: string };
-      if (err.name === "NotAllowedError" || err.name === "SecurityError") {
-        setError("Microphone access denied.");
-      } else if (err.name === "NotFoundError") {
-        setError("No microphone found.");
-      } else {
-        setError(err.message ?? "Could not access microphone.");
-      }
+      setError(
+        err.name === "NotAllowedError" || err.name === "SecurityError"
+          ? "Microphone access denied. Allow it in your browser's site settings."
+          : err.name === "NotFoundError"
+            ? "No microphone found."
+            : (err.message ?? "Could not access microphone."),
+      );
+      setPhaseBoth("idle");
+      return;
+    }
+    // Cancelled while the permission prompt was open.
+    if ((phaseRef.current as SpeechPhase) !== "listening") {
+      stream.getTracks().forEach((t) => t.stop());
       return;
     }
 
     streamRef.current = stream;
     chunksRef.current = [];
-    stoppedRef.current = false;
-    startedAtRef.current = Date.now();
+    endRef.current = "upload";
+    startedAtRef.current = performance.now();
 
-    const candidates = [
-      "audio/webm;codecs=opus",
-      "audio/webm",
-      "audio/mp4",
-      "audio/ogg;codecs=opus",
-    ];
     const mimeType =
-      candidates.find((t) =>
-        typeof MediaRecorder !== "undefined" &&
-        MediaRecorder.isTypeSupported(t),
-      ) ?? "";
+      [
+        "audio/webm;codecs=opus",
+        "audio/webm",
+        "audio/mp4",
+        "audio/ogg;codecs=opus",
+      ].find((t) => MediaRecorder.isTypeSupported(t)) ?? "";
 
     let rec: MediaRecorder;
     try {
-      rec = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      rec = mimeType
+        ? new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 32_000 })
+        : new MediaRecorder(stream);
     } catch (e) {
-      stopStream();
-      const message = e instanceof Error ? e.message : "Recorder init failed";
-      setError(message);
+      teardown();
+      setError(e instanceof Error ? e.message : "Recorder init failed");
+      setPhaseBoth("idle");
       return;
     }
+    recRef.current = rec;
 
     rec.ondataavailable = (event) => {
-      if (event.data && event.data.size > 0) {
-        chunksRef.current.push(event.data);
-      }
+      if (event.data?.size > 0) chunksRef.current.push(event.data);
     };
     rec.onstop = () => {
-      cleanupAnalyser();
-      stopStream();
-      void finalize();
+      teardown();
+      recRef.current = null;
+      const chunks = chunksRef.current;
+      chunksRef.current = [];
+      const why = endRef.current;
+      if (why === "discard") {
+        setPhaseBoth("idle");
+        return;
+      }
+      if (why === "nospeech" || !heardRef.current || chunks.length === 0) {
+        setPhaseBoth("idle");
+        setError("I didn't hear anything. Tap the orb and try again.");
+        onNoSpeechRef.current?.();
+        return;
+      }
+      const type = rec.mimeType || mimeType || "audio/webm";
+      const ext = type.includes("mp4")
+        ? "mp4"
+        : type.includes("ogg")
+          ? "ogg"
+          : "webm";
+      setPhaseBoth("processing");
+      void onAudioRef.current?.(new Blob(chunks, { type }), `capture.${ext}`);
     };
-    rec.onerror = (event) => {
-      const ev = event as unknown as { error?: { message?: string } };
-      setError(ev.error?.message ?? "Recording error.");
-      cleanupAnalyser();
-      stopStream();
-      setListening(false);
+    rec.onerror = () => {
+      setError("Recording error.");
+      endRef.current = "discard";
+      teardown();
+      recRef.current = null;
+      setPhaseBoth("idle");
     };
 
+    // --- Level meter + end-of-speech detection ------------------------
     try {
       const Ctx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext })
           .webkitAudioContext;
       const ctx = new Ctx();
-      audioCtxRef.current = ctx;
+      ctxRef.current = ctx;
+      void ctx.resume();
       const source = ctx.createMediaStreamSource(stream);
+      // Voice band only: ignores rumble (fans, traffic) and hiss.
+      const highpass = ctx.createBiquadFilter();
+      highpass.type = "highpass";
+      highpass.frequency.value = 120;
+      const lowpass = ctx.createBiquadFilter();
+      lowpass.type = "lowpass";
+      lowpass.frequency.value = 4000;
       const analyser = ctx.createAnalyser();
-      analyser.fftSize = 512;
-      source.connect(analyser);
-      analyserRef.current = analyser;
+      analyser.fftSize = 1024;
+      source.connect(highpass).connect(lowpass).connect(analyser);
 
-      const buffer = new Uint8Array(analyser.fftSize);
-      let speechStarted = false;
+      const buf = new Float32Array(analyser.fftSize);
+      let floor = 0;
+      let calibrated = false;
+      // Quietest frame seen while calibrating: the room, not a voice.
+      let calMin = Infinity;
+      let speaking = false;
+      let speechMs = 0;
+      let lastVoiceAt = 0;
+      let last = performance.now();
 
-      /**
-       * VAD Analysis Loop:
-       * Runs on every animation frame to calculate the Root Mean Square (RMS)
-       * of the audio time-domain data. RMS provides a measure of average
-       * signal power, which we use to distinguish speech from silence.
-       */
       const tick = () => {
-        if (!analyserRef.current || stoppedRef.current) return;
-        analyser.getByteTimeDomainData(buffer);
-        let sumSquares = 0;
-        for (let i = 0; i < buffer.length; i++) {
-          const v = (buffer[i] - 128) / 128; // Normalize 8-bit sample to [-1, 1]
-          sumSquares += v * v;
-        }
-        const rms = Math.sqrt(sumSquares / buffer.length);
-        const isSpeech = rms > 0.04; // Fixed threshold for "speech" activity
+        const now = performance.now();
+        const dt = Math.min(100, now - last);
+        last = now;
+        analyser.getFloatTimeDomainData(buf);
+        let sum = 0;
+        for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+        const rms = Math.sqrt(sum / buf.length);
+        const sinceStart = now - startedAtRef.current;
 
-        if (isSpeech) {
-          speechStarted = true;
-          onInterimRef.current?.("…");
-          if (silenceTimerRef.current) {
-            clearTimeout(silenceTimerRef.current);
-            silenceTimerRef.current = null;
+        if (!calibrated) {
+          calMin = Math.min(calMin, rms);
+          if (sinceStart >= CALIBRATE_MS) {
+            floor = Math.min(MAX_FLOOR, calMin);
+            calibrated = true;
           }
-        } else if (speechStarted && !silenceTimerRef.current) {
-          // Trigger auto-stop if we've had speech and now see silence for silenceMs.
-          silenceTimerRef.current = setTimeout(() => {
-            try {
-              if (rec.state !== "inactive") rec.stop();
-            } catch {
-              /* noop */
-            }
-          }, silenceMs);
+        }
+        const on = Math.min(
+          MAX_THRESHOLD,
+          Math.max(MIN_THRESHOLD, floor * 2.2 + 0.006),
+        );
+        const off = on * 0.7;
+
+        if (rms > (speaking ? off : on)) {
+          speaking = true;
+          speechMs += dt;
+          lastVoiceAt = now;
+          if (!heardRef.current && speechMs >= MIN_SPEECH_MS) {
+            heardRef.current = true;
+            setHeard(true);
+          }
+        } else {
+          speaking = false;
+          // The room got quieter: follow it down, slowly back up.
+          if (calibrated)
+            floor = Math.min(
+              MAX_FLOOR,
+              rms < floor
+                ? floor * 0.9 + rms * 0.1
+                : floor * 0.995 + rms * 0.005,
+            );
+        }
+
+        // Smoothed 0..1 level for the UI, relative to the room.
+        const raw = Math.min(1, Math.max(0, (rms - floor) / 0.12));
+        const k = raw > levelRef.current ? 0.55 : 0.12;
+        levelRef.current += (raw - levelRef.current) * k;
+
+        if (heardRef.current && !speaking && now - lastVoiceAt >= silenceMs) {
+          end("upload");
+          return;
+        }
+        if (!heardRef.current && sinceStart >= noSpeechMs) {
+          end("nospeech");
+          return;
         }
         rafRef.current = requestAnimationFrame(tick);
       };
       rafRef.current = requestAnimationFrame(tick);
     } catch {
-      // VAD is a nice-to-have; recording still works without it.
+      // No analyser: assume speech and rely on tap-to-stop / maxMs.
+      heardRef.current = true;
+      setHeard(true);
     }
 
     maxTimerRef.current = setTimeout(
-      () => {
-        try {
-          if (rec.state !== "inactive") rec.stop();
-        } catch {
-          /* noop */
-        }
-      },
+      () => end("upload"),
       Math.max(1000, maxMs),
     );
 
     try {
-      rec.start(250);
-      mediaRecorderRef.current = rec;
-      setListening(true);
+      rec.start(200);
     } catch (e) {
-      stopStream();
-      cleanupAnalyser();
-      const message = e instanceof Error ? e.message : "Could not start";
-      setError(message);
+      teardown();
+      recRef.current = null;
+      setError(e instanceof Error ? e.message : "Could not start");
+      setPhaseBoth("idle");
     }
-  }, [finalize, listening, maxMs, silenceMs]);
+  }, [end, maxMs, noSpeechMs, silenceMs, teardown]);
 
-  const reset = useCallback(() => {
-    setTranscript("");
-    setError(null);
+  const stop = useCallback(() => {
+    if (phaseRef.current !== "listening") return;
+    // A tap means "I'm done": upload whatever was said.
+    if (recRef.current && chunksRef.current.length > 0) {
+      heardRef.current = true;
+      setHeard(true);
+    }
+    end("upload");
+  }, [end]);
+
+  const cancel = useCallback(() => {
+    end("discard");
+    setPhaseBoth("idle");
+  }, [end]);
+
+  const done = useCallback((err?: string | null) => {
+    setError(err ?? null);
+    setPhaseBoth("idle");
   }, []);
 
-  useEffect(() => {
-    return () => {
-      stoppedRef.current = true;
-      cleanupAnalyser();
-      stopStream();
-      const rec = mediaRecorderRef.current;
+  const reset = useCallback(() => {
+    setError(null);
+    setHeard(false);
+  }, []);
+
+  const level = useCallback(() => levelRef.current, []);
+  const elapsed = useCallback(
+    () =>
+      phaseRef.current === "listening" && startedAtRef.current
+        ? performance.now() - startedAtRef.current
+        : 0,
+    [],
+  );
+
+  useEffect(
+    () => () => {
+      endRef.current = "discard";
+      const rec = recRef.current;
       if (rec && rec.state !== "inactive") {
         try {
           rec.stop();
@@ -369,9 +406,23 @@ export function useSpeech(options: UseSpeechOptions = {}): UseSpeechReturn {
           /* noop */
         }
       }
-      mediaRecorderRef.current = null;
-    };
-  }, []);
+      teardown();
+    },
+    [teardown],
+  );
 
-  return { supported, listening, transcript, error, start, stop, reset };
+  return {
+    supported,
+    phase,
+    listening: phase === "listening",
+    heard,
+    error,
+    level,
+    elapsed,
+    start,
+    stop,
+    cancel,
+    done,
+    reset,
+  };
 }

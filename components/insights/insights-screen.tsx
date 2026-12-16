@@ -2,7 +2,7 @@
 
 import { useMemo, useEffect, useState } from "react";
 import { motion } from "motion/react";
-import { Sparkles, Mic } from "lucide-react";
+import { Mic } from "lucide-react";
 import {
   Cell,
   Pie,
@@ -88,15 +88,11 @@ export function InsightsScreen() {
       />
       <main className="flex flex-col gap-5 px-5 pb-28 echo-stagger">
         <div className="insight-hero">
-          <div className="flex items-center gap-2 text-emerald">
-            <Sparkles size={17} />
-            <span className="eyebrow">Echo intelligence</span>
-          </div>
-          <h2 className="mt-3 max-w-xs text-2xl font-semibold tracking-tight">
-            Small signals. Smarter decisions.
+          <h2 className="max-w-md text-2xl font-medium tracking-tight">
+            Patterns in what you told Echo
           </h2>
           <p className="mt-2 text-sm leading-6 text-muted-foreground">
-            Your memory gets more useful every time you tell Echo something.
+            Read from every entry on this device. The more you add, the sharper they get.
           </p>
         </div>
 
@@ -236,14 +232,14 @@ export function InsightsScreen() {
                     />
                     <YAxis hide />
                     <Tooltip
-                      cursor={{ stroke: "var(--emerald)", strokeOpacity: 0.3 }}
+                      cursor={{ stroke: "var(--chart-1)", strokeOpacity: 0.3 }}
                       labelStyle={{ color: "var(--muted-foreground)" }}
                       itemStyle={{ color: "var(--foreground)" }}
                       contentStyle={{
-                        background: "oklch(0.22 0.032 255 / 92%)",
-                        border: "1px solid oklch(1 0 0 / 12%)",
+                        background: "var(--popover)",
+                        border: "1px solid var(--border)",
                         borderRadius: 12,
-                        boxShadow: "0 12px 30px oklch(0.03 0.01 255 / 45%)",
+                        boxShadow: "var(--shadow-pop)",
                         backdropFilter: "blur(12px)",
                         color: "var(--foreground)",
                         fontSize: 12,
@@ -262,7 +258,7 @@ export function InsightsScreen() {
                       dot={false}
                       activeDot={{
                         r: 5,
-                        fill: "var(--emerald)",
+                        fill: "var(--chart-1)",
                         stroke: "var(--background)",
                         strokeWidth: 2,
                       }}
